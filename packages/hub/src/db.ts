@@ -1603,7 +1603,7 @@ export class HubDb {
   listUsersDueForBilling(nowMs: number): DueBillingUserRow[] {
     const rows = this.db
       .prepare(
-        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= ?",
+        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= ? ORDER BY id",
       )
       .all(nowMs) as unknown as Array<Record<string, unknown>>;
     return rows.map((r) => ({

@@ -15,9 +15,8 @@ import type { HubConfig } from "../src/config.ts";
 
 const config = { billing: { graceDays: 7, retentionDays: 30 } } as HubConfig;
 
-function makeRuntime(db: HubDb, store: HubStore): HubRuntime {
-  const tunnels = new TunnelRegistry();
-  return { config, store, tunnels } as unknown as HubRuntime;
+function makeRuntime(db: HubDb, store: HubStore, tunnels?: TunnelRegistry): HubRuntime {
+  return { config, store, tunnels: tunnels ?? new TunnelRegistry() } as unknown as HubRuntime;
 }
 
 /** 建一个 active 用户 + 一台主机，并设为已到期的 grace。 */
@@ -64,14 +63,23 @@ test("主机吊销先于降级审计", async () => {
   const user = seed(db, "order");
 
   const events: string[] = [];
-  const wrapped = new Proxy(store, {
+  // 用 unregister（dropHosts 的副作用、发生在 listHostsByOwner 的 await 之后）当吊销完成信号，
+  // 而不是 listHostsByOwner 入口——入口在 fire-and-forget 版本也会同步触发，锁不死 await。
+  const tunnels = new TunnelRegistry();
+  const spyTunnels = new Proxy(tunnels, {
     get(target, prop, receiver) {
-      if (prop === "listHostsByOwner") {
-        return async () => {
-          events.push("dropHosts");
-          return target.listHostsByOwner(user.id);
+      if (prop === "unregister") {
+        return (...args: unknown[]) => {
+          events.push("unregister");
+          return (target.unregister as (...a: unknown[]) => unknown)(...args);
         };
       }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as TunnelRegistry;
+
+  const wrapped = new Proxy(store, {
+    get(target, prop, receiver) {
       if (prop === "recordAudit") {
         return async (...args: unknown[]) => {
           events.push("recordAudit");
@@ -82,13 +90,13 @@ test("主机吊销先于降级审计", async () => {
     },
   }) as HubStore;
 
-  const runtime = makeRuntime(db, wrapped);
+  const runtime = makeRuntime(db, wrapped, spyTunnels);
   await sweepBilling(runtime, Date.now());
 
-  const drop = events.indexOf("dropHosts");
+  const unreg = events.indexOf("unregister");
   const audit = events.indexOf("recordAudit");
-  assert.ok(drop !== -1 && audit !== -1, `both events expected, got [${events}]`);
-  assert.ok(drop < audit, `dropHosts should run before audit (drop=${drop}, audit=${audit})`);
+  assert.ok(unreg !== -1 && audit !== -1, `both events expected, got [${events}]`);
+  assert.ok(unreg < audit, `unregister should happen before audit (unregister=${unreg}, audit=${audit})`);
 });
 
 test("listUsersDueForBilling 与 listUsers 过滤结果等价", async () => {

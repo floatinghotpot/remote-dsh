@@ -5293,51 +5293,47 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
   const startedAt = Date.now();
   let handled = 0;
   const dropHosts = async (userId: number): Promise<void> => {
-    for (const host of await runtime.store.listHostsByOwner(userId)) {
-      const conn = runtime.tunnels.get(host.id);
-      if (conn !== null) conn.terminate();
-      runtime.tunnels.unregister(host.id);
-      await revokeHostInMultiInstance(runtime, host.id); // 71 B5
-    }
-  };
-  // Await + catch: host revocation must finish before the audit is written, and
-  // a single user's failure must not abort the whole pass (nor become an
-  // unhandled rejection that crashes the process).
-  const dropHostsSafely = async (userId: number): Promise<void> => {
     try {
-      await dropHosts(userId);
+      const hosts = await runtime.store.listHostsByOwner(userId);
+      for (const host of hosts) {
+        try {
+          const conn = runtime.tunnels.get(host.id);
+          if (conn !== null) conn.terminate();
+          runtime.tunnels.unregister(host.id);
+          await revokeHostInMultiInstance(runtime, host.id); // 71 B5
+        } catch (err) {
+          // 逐主机失败隔离：一台吊销失败不影响其余主机，也不中断整轮。
+          console.error("[hub] sweepBilling: dropHosts failed for host", host.id, err instanceof Error ? err.message : err);
+        }
+      }
     } catch (err) {
-      console.error("[hub] sweepBilling: dropHosts failed for user", userId, err instanceof Error ? err.message : err);
+      console.error("[hub] sweepBilling: listHostsByOwner failed for user", userId, err instanceof Error ? err.message : err);
     }
   };
   for (const user of await runtime.store.listUsersDueForBilling(now)) {
     if (handled >= MAX_PER_PASS) break;
-    if (user.accountStatus !== "active") continue;
     // E1：plan-null 账号被手工设了到期（billing 路径总带 planStatus，不会走到这）→ 到期硬降 free
-    if (user.planStatus === null && user.planExpiresAt !== null && user.planExpiresAt <= now) {
+    if (user.planStatus === null) {
       handled++;
       await runtime.store.setPlan(user.id, "free", null);
       await runtime.store.setFreeSince(user.id, now);
       await clearUserBonus(runtime.store, user.id);
-      await dropHostsSafely(user.id);
+      await dropHosts(user.id);
       await runtime.store.recordAudit(user.id, "billing.expired", { from: "manual-expiry" }, "");
       continue;
     }
-    if (user.planStatus === null || user.planExpiresAt === null) continue;
     if (user.planStatus === "trial" || user.planStatus === "subscribed") {
-      if (user.planExpiresAt <= now) {
-        handled++;
-        await runtime.store.setPlan(user.id, "grace", now + graceDays * day);
-        await runtime.store.recordAudit(user.id, "billing.grace", { from: user.planStatus }, "");
-      }
-    } else if (user.planStatus === "grace" && user.planExpiresAt <= now) {
+      handled++;
+      await runtime.store.setPlan(user.id, "grace", now + graceDays * day);
+      await runtime.store.recordAudit(user.id, "billing.grace", { from: user.planStatus }, "");
+    } else if (user.planStatus === "grace") {
       handled++;
       await runtime.store.setPlan(user.id, "free", null);
       await runtime.store.setFreeSince(user.id, now);
       const sub = await runtime.store.getActiveSubscription(user.id);
       if (sub !== null) await runtime.store.setSubscriptionStatus(sub.id, "expired");
       await clearUserBonus(runtime.store, user.id);
-      await dropHostsSafely(user.id);
+      await dropHosts(user.id);
       await runtime.store.recordAudit(user.id, "billing.downgraded", { to: "free" }, "");
     }
   }

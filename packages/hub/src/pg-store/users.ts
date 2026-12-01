@@ -130,7 +130,7 @@ export function users(pool: Pool): Pick<
     listUsersDueForBilling: async (nowMs: number): Promise<DueBillingUserRow[]> => {
       const { rows } = await q<Record<string, unknown>>(
         txDb(pool),
-        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= $1",
+        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= $1 ORDER BY id",
         [nowMs],
       );
       return rows.map((r) => ({
