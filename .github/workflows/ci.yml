@@ -35,5 +35,8 @@ jobs:
       - name: Build (tsc strict across packages)
         run: pnpm build
 
+      - name: Lint (type-aware, ratcheted)
+        run: pnpm exec eslint . --max-warnings 153
+
       - name: Test
         run: pnpm test
