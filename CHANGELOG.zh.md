@@ -7,6 +7,14 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [rdsh-hub 0.21.1 · rdsh-hub-cli 0.21.1] - 2026-12-01
+
+### 修复
+
+- **商店订阅在 `store/verify` 即时落库**（hub）：平台返回 `goodsType="subscription"` 且带合法 `subscription` 事实时，hub 同步授予权益——订阅行 + `planStatus=subscribed` + 首月赠点——复用与 webhook 相同的状态机，不再依赖异步 webhook。与 webhook 共用幂等（`subscriptionId+expiresAt` 赠点键、到期只延长、`revoked` 终态守卫）。旧平台无 `subscription` 字段仍回落等 webhook；事实缺失/异常或未知套餐 fail-closed（`purchase: null`）。
+- **订阅写入幂等**（hub）：`subscriptions.subscription_id` 改为唯一（迁移 0039 + SQLite 内联迁移），`createSubscriptionIfAbsent` 把同一 id 的并发 verify/webhook 写入收敛到一行，杜绝双写。
+- **webhook 契约对齐**（hub）：删除死分支 `subscription.started` 赠点（平台从不发送——新订阅以 `subscription.renewed` 到达），并补齐 `subscription.grace_period` / `subscription.renewal_intent` 覆盖。
+
 ## [remote-dsh 0.22.2 · rdsh-gateway 0.18.2] - 2026-11-22
 
 ### 变更

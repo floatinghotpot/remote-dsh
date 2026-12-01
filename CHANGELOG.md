@@ -7,6 +7,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [rdsh-hub 0.21.1 · rdsh-hub-cli 0.21.1] - 2026-12-01
+
+### Fixed
+
+- **Store subscriptions apply immediately on `store/verify`** (hub): when the platform returns `goodsType="subscription"` and valid `subscription` facts, the hub grants the entitlement synchronously — subscription row + `planStatus=subscribed` + first-month bonus — through the same state machine as webhooks, instead of waiting for the async webhook. It shares webhook idempotency (`subscriptionId+expiresAt` bonus key, monotonic expiry, `revoked` terminal guard). Legacy responses without `subscription` still fall back to webhook; missing/abnormal facts and unknown plans fail closed (`purchase: null`).
+- **Subscription write idempotency** (hub): `subscriptions.subscription_id` is now unique (migration 0039 + SQLite inline migration), and `createSubscriptionIfAbsent` converges concurrent `verify`/webhook writes for the same id onto one row instead of double-writing.
+- **Webhook contract alignment** (hub): removed the dead `subscription.started` bonus branch (the platform never emits it — new subscriptions arrive as `subscription.renewed`) and added coverage for `subscription.grace_period` / `subscription.renewal_intent`.
+
 ## [remote-dsh 0.22.2 · rdsh-gateway 0.18.2] - 2026-11-22
 
 ### Changed

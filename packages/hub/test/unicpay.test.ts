@@ -434,6 +434,34 @@ test("H6b: 到期时间只延长（旧事件不改短）", async () => {
   assert.equal(sub.expiresAt, Date.parse(later));
 });
 
+test("R4: subscription.grace_period → 订阅行 grace，plan_status 保持 subscribed", async () => {
+  const user = db.createUser("wh-grace", await hashPassword("pw123456"));
+  const uid = String(user.id);
+  const expiry = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-grace-1", status: "active", expiresAt: expiry }));
+  const r = await postWebhook(subEvent({ eventType: "subscription.grace_period", userId: uid, subscriptionId: "sub-grace-1", status: "grace", expiresAt: expiry }));
+  assert.equal(r.status, 200);
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-grace-1")!.status, "grace");
+  // 宽限期仍有权益（03-webhook：grace 由 sweepBilling 在宽限结束后降 free）
+  assert.equal(db.getUserById(user.id)!.planStatus, "subscribed");
+});
+
+test("R4: subscription.renewal_intent → 关续费不撤权（willRenew=false，到期时间不变）", async () => {
+  const user = db.createUser("wh-renewal-intent", await hashPassword("pw123456"));
+  const uid = String(user.id);
+  const expiry = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-ri-1", status: "active", expiresAt: expiry }));
+  // 03-webhook：`willRenew=false` 只表示「到期后不再续」，当期权益保留至 expiresAt
+  const r = await postWebhook(subEvent({ eventType: "subscription.renewal_intent", userId: uid, subscriptionId: "sub-ri-1", status: "active", expiresAt: expiry, willRenew: false }));
+  assert.equal(r.status, 200);
+  const sub = db.getSubscriptionBySubscriptionId("sub-ri-1")!;
+  assert.equal(sub.willRenew, false);
+  assert.equal(sub.expiresAt, Date.parse(expiry));
+  const after = db.getUserById(user.id)!;
+  assert.equal(after.planStatus, "subscribed");
+  assert.equal(after.planExpiresAt, Date.parse(expiry));
+});
+
 test("H6b: revoked 为终态，迟到的 renewed 不回退", async () => {
   const user = db.getUserByName("wh-user")!;
   await postWebhook(subEvent({ eventType: "subscription.revoked", userId: String(user.id), status: "revoked" }));
@@ -460,7 +488,7 @@ test("H6b: revoked 后迟到的 expired 也不撤权（plan_status 保持 subscr
 test("R4: subscription.expired → grace（不再写 null/internal）", async () => {
   const user = db.createUser("wh-expire", await hashPassword("pw123456"));
   const uid = String(user.id);
-  await postWebhook(subEvent({ eventType: "subscription.started", userId: uid, subscriptionId: "sub-expire-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-expire-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
   assert.equal(db.getUserById(user.id).planStatus, "subscribed");
   await postWebhook(subEvent({ eventType: "subscription.expired", userId: uid, subscriptionId: "sub-expire-1", status: "expired", expiresAt: new Date(Date.now() - 86_400_000).toISOString() }));
   const after = db.getUserById(user.id)!;
@@ -468,10 +496,10 @@ test("R4: subscription.expired → grace（不再写 null/internal）", async ()
   assert.notEqual(after.planStatus, "internal");
 });
 
-test("R12: subscription.started → 发首月赠点入 bonus_current", async () => {
+test("R12: subscription.renewed（新订阅）→ 发首月赠点入 bonus_current", async () => {
   const user = db.createUser("wh-bonus-start", await hashPassword("pw123456"));
   const uid = String(user.id);
-  await postWebhook(subEvent({ eventType: "subscription.started", userId: uid, subscriptionId: "sub-bonus-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-bonus-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
   assert.equal(db.getUserById(user.id).planStatus, "subscribed");
   const b = db.getCreditBalances(user.id);
   assert.equal(b.bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT);
@@ -480,7 +508,7 @@ test("R12: subscription.started → 发首月赠点入 bonus_current", async () 
 test("R12: subscription.renewed → 结转 + 发下月赠点", async () => {
   const user = db.createUser("wh-bonus-renew", await hashPassword("pw123456"));
   const uid = String(user.id);
-  await postWebhook(subEvent({ eventType: "subscription.started", userId: uid, subscriptionId: "sub-bonus-2", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-bonus-2", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
   await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-bonus-2", status: "active", expiresAt: new Date(Date.now() + 60 * 86_400_000).toISOString() }));
   const b = db.getCreditBalances(user.id);
   assert.equal(b.bonusCarried, 1900 * CREDITS_MICRO_PER_CREDIT); // 第一期结转
@@ -490,7 +518,7 @@ test("R12: subscription.renewed → 结转 + 发下月赠点", async () => {
 test("R12/P2-2: subscription.changed 升级 → 补发差额（整额）", async () => {
   const user = db.createUser("wh-upgrade", await hashPassword("pw123456"));
   const uid = String(user.id);
-  await postWebhook(subEvent({ eventType: "subscription.started", userId: uid, subscriptionId: "sub-up-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-up-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
   assert.equal(db.getCreditBalances(user.id).bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT);
   // Plus → Pro 升级（换档，expiresAt 顺延）
   await postWebhook(subEvent({ eventType: "subscription.changed", userId: uid, subscriptionId: "sub-up-1", goodsId: "pro_monthly", status: "active", expiresAt: new Date(Date.now() + 60 * 86_400_000).toISOString() }));
@@ -932,5 +960,168 @@ test("R3: store/verify 平台非 200 ⇒ 透传上游状态与错误码（不再
   assert.equal(json.error.code, "unauthenticated");
   assert.ok(json.error.message.includes("store verify failed"));
   mockVerifyStatus = 200;
+  mockVerifyBody = null;
+});
+
+/** fix 20261126：订阅 verify 的 canned 平台响应（覆盖 mockVerifyBody 用）。 */
+function subVerifyBody(subscriptionId = "sub-vfy-1", expiresAtMs = Date.now() + 30 * 86_400_000): Record<string, unknown> {
+  return {
+    goodsId: "plus_monthly",
+    goodsType: "subscription",
+    orderType: "subscription",
+    storeTransactionId: `tx-${subscriptionId}`,
+    purchase: "purchased",
+    subscription: {
+      id: subscriptionId,
+      status: "active",
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      willRenew: true,
+    },
+  };
+}
+
+async function postStoreVerify(token: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await fetch(base + "/api/billing/unicpay/store/verify", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ store: "apple", storeProductId: "com.x.plus", receipt: "jws-receipt" }),
+  });
+  return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
+test("fix: store/verify 订阅成功 ⇒ 即时落行 + planStatus + hostQuota，重复 verify 幂等、verify 发首月赠点", async () => {
+  mockVerifyBody = subVerifyBody();
+  const user = db.createUser("wh-iap-sub", await hashPassword("pw123456"));
+  const token = (await auth.issueTokens(user)).accessToken;
+  const r1 = await postStoreVerify(token);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.purchase, "purchased");
+  const sub = db.getSubscriptionBySubscriptionId("sub-vfy-1");
+  assert.ok(sub !== null);
+  assert.equal(sub!.planId, "plus_monthly");
+  assert.equal(sub!.status, "active");
+  assert.equal(db.getUserById(user.id)!.planStatus, "subscribed");
+  // hostQuota 取自订阅行 → plus_monthly.hosts = 5（不再是 0）
+  const subRes = await fetch(base + "/api/billing/subscription", { headers: { authorization: `Bearer ${token}` } });
+  const subJson = (await subRes.json()) as { hostQuota: number };
+  assert.equal(subJson.hostQuota, 5);
+  // verify 首购同步发首月赠点（幂等键与 webhook 共用，后到方 no-op）
+  assert.equal(db.getCreditBalances(user.id).bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT);
+  // 重复 verify：同 subscriptionId 幂等，不新增行、不改变权益、赠点不双发
+  const r2 = await postStoreVerify(token);
+  assert.equal(r2.status, 200);
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-vfy-1")!.planId, "plus_monthly");
+  assert.equal(db.getUserById(user.id)!.planStatus, "subscribed");
+  assert.equal(db.getCreditBalances(user.id).bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT); // 赠点不双发
+  mockVerifyBody = null;
+});
+
+test("fix: verify → webhook 乱序：到期只延长，更早不变短", async () => {
+  const user = db.createUser("wh-iap-sub-order", await hashPassword("pw123456"));
+  const token = (await auth.issueTokens(user)).accessToken;
+  const t30 = Date.now() + 30 * 86_400_000;
+  const t60 = Date.now() + 60 * 86_400_000;
+  mockVerifyBody = subVerifyBody("sub-ord-1", t30);
+  await postStoreVerify(token);
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-ord-1")!.expiresAt, t30);
+  // webhook 更晚 → 延长
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: String(user.id), subscriptionId: "sub-ord-1", status: "active", expiresAt: new Date(t60).toISOString() }));
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-ord-1")!.expiresAt, t60);
+  // webhook 更早 → 不变短
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: String(user.id), subscriptionId: "sub-ord-1", status: "active", expiresAt: new Date(t30 - 15 * 86_400_000).toISOString() }));
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-ord-1")!.expiresAt, t60);
+  // verify 发首月（t30）；renewed 续订（t60，周期延长）先结转再发下月；更早事件不重复发
+  assert.equal(db.getCreditBalances(user.id).bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT);
+  assert.equal(db.getCreditBalances(user.id).bonusCarried, 1900 * CREDITS_MICRO_PER_CREDIT);
+  mockVerifyBody = null;
+});
+
+test("fix: verify 首购赠点不被后到 renewed（同到期）错位到 carried", async () => {
+  const user = db.createUser("wh-iap-sub-sameexp", await hashPassword("pw123456"));
+  const token = (await auth.issueTokens(user)).accessToken;
+  const t30 = Date.now() + 30 * 86_400_000;
+  mockVerifyBody = subVerifyBody("sub-same-1", t30);
+  await postStoreVerify(token);
+  // verify 首购发首月赠点 → current
+  assert.equal(db.getCreditBalances(user.id).bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT);
+  // 后到 renewed（同 subscriptionId、同 expiresAt = 「新订阅」事件，非续订）→ 周期未延长 → 不得 carryOver
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: String(user.id), subscriptionId: "sub-same-1", status: "active", expiresAt: new Date(t30).toISOString() }));
+  const b = db.getCreditBalances(user.id);
+  assert.equal(b.bonusCurrent, 1900 * CREDITS_MICRO_PER_CREDIT); // 仍在 current
+  assert.equal(b.bonusCarried, 0); // 未被错位到 carried
+  mockVerifyBody = null;
+});
+
+test("fix: revoked 终态 → 迟到 verify 不复活订阅", async () => {
+  const user = db.createUser("wh-iap-sub-revoked", await hashPassword("pw123456"));
+  const uid = String(user.id);
+  const t30 = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-revoked-1", status: "active", expiresAt: t30 }));
+  await postWebhook(subEvent({ eventType: "subscription.revoked", userId: uid, subscriptionId: "sub-revoked-1", status: "revoked", expiresAt: t30 }));
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-revoked-1")!.status, "revoked");
+  mockVerifyBody = subVerifyBody("sub-revoked-1");
+  const token = (await auth.issueTokens(user)).accessToken;
+  const r = await postStoreVerify(token);
+  assert.equal(r.status, 200);
+  // 终态 no-op：不复活订阅，但 ack 收据（回 purchased 而非 null，避免 SDK 对终态永续重试）。
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-revoked-1")!.status, "revoked");
+  assert.equal(r.json.purchase, "purchased");
+  // 审计如实：applied=false + reason=stale_revoked + status=生效值 revoked（而非传入值 active）。
+  const audit = db.listAudit({ userId: user.id, event: "billing.unicpay.store_verify_subscription" });
+  assert.equal(audit.length, 1);
+  const detail = JSON.parse(audit[0]!.detailJson) as Record<string, unknown>;
+  assert.equal(detail.applied, false);
+  assert.equal(detail.reason, "stale_revoked");
+  assert.equal(detail.status, "revoked");
+  mockVerifyBody = null;
+});
+
+test("fix: createSubscriptionIfAbsent 并发幂等（同 subscription_id 只落一行）", async () => {
+  const user = db.createUser("wh-iap-csia", await hashPassword("pw123456"));
+  const now = Date.now();
+  const opts = { channel: "apple", subscriptionId: "sub-csia-1", willRenew: true };
+  const first = db.createSubscriptionIfAbsent(user.id, "plus_monthly", now, now + 30 * 86_400_000, now, opts);
+  assert.equal(first.created, true);
+  // 同 subscription_id 二次插入命中唯一约束 → 返回既有行、created=false。
+  const second = db.createSubscriptionIfAbsent(user.id, "plus_monthly", now, now + 60 * 86_400_000, now, opts);
+  assert.equal(second.created, false);
+  assert.equal(second.row.id, first.row.id);
+  assert.equal(db.listSubscriptionsByUser(user.id).length, 1);
+});
+
+test("fix: verify 订阅缺 subscription.id 或未知 goodsId ⇒ 回 null（fail-closed）", async () => {
+  // 缺 id
+  mockVerifyBody = {
+    goodsId: "plus_monthly", goodsType: "subscription", orderType: "subscription",
+    storeTransactionId: "tx-noid-1", purchase: "purchased",
+    subscription: { status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(), willRenew: true },
+  };
+  const u1 = db.createUser("wh-iap-sub-noid", await hashPassword("pw123456"));
+  const t1 = (await auth.issueTokens(u1)).accessToken;
+  const r1 = await postStoreVerify(t1);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.purchase, null);
+  assert.equal(db.getSubscriptionBySubscriptionId("tx-noid-1"), null);
+  // 未知 goodsId
+  mockVerifyBody = { ...subVerifyBody("sub-vfy-ug-1"), goodsId: "no_such_plan" };
+  const u2 = db.createUser("wh-iap-sub-ug", await hashPassword("pw123456"));
+  const t2 = (await auth.issueTokens(u2)).accessToken;
+  const r2 = await postStoreVerify(t2);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.json.purchase, null);
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-vfy-ug-1"), null);
+  mockVerifyBody = null;
+});
+
+test("fix: verify 旧平台（无 subscription 字段）⇒ 回落现状，不阻塞购买", async () => {
+  mockVerifyBody = { goodsId: "plus_monthly", goodsType: "subscription", orderType: "subscription", storeTransactionId: "tx-legacy-1", purchase: "purchased" };
+  const user = db.createUser("wh-iap-sub-legacy", await hashPassword("pw123456"));
+  const token = (await auth.issueTokens(user)).accessToken;
+  const r = await postStoreVerify(token);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.purchase, "purchased");
+  // 权益不落（等 webhook）
+  assert.equal(db.getSubscriptionBySubscriptionId("tx-legacy-1"), null);
+  assert.notEqual(db.getUserById(user.id)!.planStatus, "subscribed");
   mockVerifyBody = null;
 });

@@ -15,6 +15,7 @@ export function billing(
 ): Pick<
   HubStore,
   | "createSubscription"
+  | "createSubscriptionIfAbsent"
   | "getActiveSubscription"
   | "setSubscriptionStatus"
   | "getSubscriptionBySubscriptionId"
@@ -53,6 +54,36 @@ export function billing(
         ),
       );
       return mapSubscription(row!);
+    },
+
+    /** 并发幂等的建订阅：同 subscription_id 已存在则返回既有行（created=false），否则插入（created=true）。
+     *  依赖 unique(subscription_id) 兜底；ON CONFLICT DO NOTHING 冲突时 RETURNING 为空，回读既有行交调用方走更新。 */
+    async createSubscriptionIfAbsent(
+      userId: number,
+      planId: string,
+      startedAt: number,
+      expiresAt: number,
+      now = Date.now(),
+      opts?: { channel?: string | null; subscriptionId?: string | null; willRenew?: boolean },
+    ): Promise<{ row: SubscriptionRow; created: boolean }> {
+      const subscriptionId = opts?.subscriptionId ?? null;
+      const inserted = one(
+        await q(txDb(pool),
+          `INSERT INTO subscriptions (user_id, plan_id, status, started_at, expires_at, created_at, channel, subscription_id, will_renew)
+           VALUES ($1, $2, 'active', $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (subscription_id) WHERE subscription_id IS NOT NULL DO NOTHING
+           RETURNING *`,
+          [userId, planId, startedAt, expiresAt, now, opts?.channel ?? null, subscriptionId, opts?.willRenew ? 1 : 0],
+        ),
+      );
+      if (inserted !== null) return { row: mapSubscription(inserted), created: true };
+      // 命中唯一约束（并发已建）→ 回读既有行，调用方走更新路径收敛到期/状态。
+      const existing = subscriptionId === null ? null : await this.getSubscriptionBySubscriptionId(subscriptionId);
+      if (existing === null) {
+        // 理论上不可达（冲突只在唯一约束命中时发生）；防御性失败，避免静默丢行。
+        throw new Error("createSubscriptionIfAbsent: conflict without existing row");
+      }
+      return { row: existing, created: false };
     },
 
     async getActiveSubscription(userId: number): Promise<SubscriptionRow | null> {

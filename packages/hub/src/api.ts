@@ -4692,6 +4692,39 @@ async function handleUnicpayStoreVerify(req: IncomingMessage, res: ServerRespons
       console.error(`[unicpay] store_verify cannot credit: goodsId=${goodsId} tx=${storeTransactionId} store=${store}`);
       purchaseForClient = "";
     }
+  } else if (purchase === "purchased" && goodsType === "subscription") {
+    // 订阅即时落库（fix 20261126）：只在平台返回 subscription 事实时走此分支，避免依赖异步 webhook。
+    const rawSub = data.subscription;
+    if (typeof rawSub !== "object" || rawSub === null) {
+      // 旧平台（无 subscription）→ 回落现状：权益仍等 webhook，不阻塞购买。
+      await runtime.store.recordAudit(auth.userId, "billing.unicpay.store_verify_subscription",
+        { goodsId, store, storeTransactionId, applied: false, reason: "legacy_response" }, clientIp(req, runtime));
+    } else {
+      const sub = parseStoreVerifySubscription(rawSub);
+      if (sub === null) {
+        // 事实不完整/异常（缺 id / status 非 active / expiresAt 无效）→ fail-closed。
+        await runtime.store.recordAudit(auth.userId, "billing.unicpay.store_verify_subscription",
+          { goodsId, store, storeTransactionId, applied: false, reason: "invalid_subscription_facts" }, clientIp(req, runtime));
+        purchaseForClient = "";
+      } else {
+        const r = await applySubscriptionLifecycle(runtime, {
+          userId: auth.userId,
+          goodsId,
+          subscriptionId: sub.id,
+          status: sub.status,
+          expiresAtMs: sub.expiresAtMs,
+          willRenew: sub.willRenew,
+          channel: store,
+          eventType: "store.verify", // 与 renewed 同走赠点分支：verify 首购同步发首月赠点（幂等键与 webhook 共用，后到方 no-op）
+        });
+        // applied 以「生效结果」为准：r.ok 只排除 unknown_plan，revoked 终态 no-op 也返回 ok:true，
+        // 若拿 r.ok 当 applied 会把「退款后被迟到的 verify」误记成已授予。status 记录生效值（r.status），非传入值。
+        const applied = r.ok && r.status === "active";
+        await runtime.store.recordAudit(auth.userId, "billing.unicpay.store_verify_subscription",
+          { goodsId, store, storeTransactionId, subscriptionId: sub.id, status: r.ok ? r.status : undefined, expiresAt: sub.expiresAtMs, applied, reason: !r.ok ? r.reason : (applied ? undefined : "stale_revoked") }, clientIp(req, runtime));
+        if (!r.ok) purchaseForClient = ""; // unknown plan ⇒ fail-closed：回 null 让 SDK 保留收据重试
+      }
+    }
   }
 
   // 映射 unicpay 响应 { goodsId, orderType, goodsType, purchase, subscription } → SDK 期望的 { purchase }（透传 goodsType 供客户端判定充值/订阅）。
@@ -4766,6 +4799,103 @@ async function deliverUnicpayPaidOrder(
   return { ok: true };
 }
 
+/** 订阅事实落库（webhook 与 store/verify 共用）：单一状态机，避免两份判定漂移。
+ *
+ * 前置条件：`userId` 已解析且存在、`subscriptionId` 非空、`expiresAtMs` 已解析且有效（调用方保证）。
+ * 幂等：revoked 终态守卫 + 到期时间只 Math.max 延长 + 赠点键含 subscriptionId+expiresAt。
+ * 注意：本函数只落订阅行 + setPlan，**不写 audit**——调用方各自写，审计事件名不同。
+ */
+type SubscriptionLifecycleResult =
+  | { ok: true; planId: string; status: string; channel: string }
+  | { ok: false; reason: "unknown_plan" };
+
+async function applySubscriptionLifecycle(
+  runtime: HubRuntime,
+  facts: {
+    userId: number;
+    goodsId: string;
+    subscriptionId: string;
+    status: string;
+    expiresAtMs: number;
+    willRenew: boolean;
+    channel: string;
+    eventType: string;
+  },
+): Promise<SubscriptionLifecycleResult> {
+  const plan = (runtime.config.billing?.plans ?? []).find((p) => p.id === facts.goodsId);
+  if (plan === undefined) {
+    return { ok: false, reason: "unknown_plan" };
+  }
+  const now = Date.now();
+  // 幂等必须靠 DB 唯一约束 + 同事务读写：读、建/更、赠点、setPlan 全在一条事务内。
+  // 并发同 subscriptionId 的请求，insert 冲突方回落为「读既有行 + 更新」（unique(subscription_id) 兜底），不双写。
+  return await runtime.store.withTransaction(async () => {
+    let existing = await runtime.store.getSubscriptionBySubscriptionId(facts.subscriptionId);
+    let created = false;
+    if (existing === null) {
+      const res = await runtime.store.createSubscriptionIfAbsent(
+        facts.userId, plan.id, now, facts.expiresAtMs, now,
+        { channel: facts.channel, subscriptionId: facts.subscriptionId, willRenew: facts.willRenew },
+      );
+      existing = res.row;
+      created = res.created;
+    }
+    // H6b 乱序守卫：revoked 对同一 subscriptionId 是终态（再购买会新建 subscriptionId），
+    // 任何迟到的非 revoked 事件（active/grace/expired）整条忽略，不改订阅行、不改 plan。
+    // 其余更新到期时间只延长（防旧 renewed 把 expires_at 改短）。
+    const staleRevival = existing !== null && existing.status === "revoked" && facts.status !== "revoked";
+    const nextStatus = staleRevival ? "revoked" : facts.status;
+    const nextExpiresAt = Math.max(existing.expiresAt, facts.expiresAtMs);
+    // created 时行刚以 facts.expiresAtMs + status='active' 写入，无需再更；非 created（含并发冲突回落）走更新。
+    if (!created && !staleRevival) {
+      // 同一订阅实体：续订/宽限/到期/换档复用同一行，更新档位、状态与渠道权威到期。
+      await runtime.store.updateSubscriptionBySubscriptionId(facts.subscriptionId, plan.id, nextStatus, nextExpiresAt, facts.willRenew);
+    }
+    // R12 赠点事件化：`subscription.renewed` 与 `store.verify` 都代表「平台报此订阅 active」——首购与续订都发当周期赠点
+    // （幂等键含 subscriptionId+expiresAt，verify 与 webhook 共用同一键，后到方 no-op）；只有「周期真正延长」才 carryOver，
+    // 防止首购赠点被后到的 renewed 错位到 carried。升级换档补发差额。契约（03-webhook.md）无 `subscription.started`，已删死分支。
+    if (!staleRevival && (plan.bonusCredits ?? 0) > 0) {
+      if (facts.eventType === "subscription.renewed" || facts.eventType === "store.verify") {
+        if (nextExpiresAt > existing.expiresAt) {
+          await carryOverUserBonus(runtime.store, facts.userId, `sub:${facts.subscriptionId}:${nextExpiresAt}`);
+        }
+        await grantSubscriptionBonus(runtime.store, facts.userId, plan.bonusCredits ?? 0, `sub:${facts.subscriptionId}:${nextExpiresAt}`);
+      } else if (facts.eventType === "subscription.changed") {
+        // 换档补差额（B）：升级正差额整额补发；降档不扣回。旧档取自订阅行 plan_id（首写无旧档）。
+        const oldPlan = created ? undefined : (runtime.config.billing?.plans ?? []).find((p) => p.id === existing.planId);
+        const diff = (plan.bonusCredits ?? 0) - (oldPlan?.bonusCredits ?? 0);
+        if (diff > 0) {
+          await grantSubscriptionBonus(runtime.store, facts.userId, diff, `sub:${facts.subscriptionId}:${nextExpiresAt}:change`);
+        }
+      }
+    }
+    if (nextStatus === "active" || nextStatus === "grace") {
+      await runtime.store.setPlan(facts.userId, "subscribed", nextExpiresAt);
+    } else if (nextStatus === "expired") {
+      // R4：到期不再写 NULL（会提权）；交状态机——置 grace（+graceDays），sweepBilling 在宽限期结束降到 free。
+      const graceDays = runtime.config.billing?.graceDays ?? BILLING_DEFAULTS.graceDays;
+      await runtime.store.setPlan(facts.userId, "grace", now + graceDays * 24 * 3600 * 1000);
+    }
+    // revoked / refunded / staleRevival：只记录，不撤权益
+    return { ok: true, planId: plan.id, status: nextStatus, channel: facts.channel };
+  });
+}
+
+/** 解析 store/verify 响应里的订阅事实；任一必需字段缺失/异常返回 null（fail-closed，不落行）。 */
+function parseStoreVerifySubscription(v: unknown): { id: string; status: string; expiresAtMs: number; willRenew: boolean } | null {
+  if (typeof v !== "object" || v === null) return null;
+  const sub = v as Record<string, unknown>;
+  const id = typeof sub.id === "string" ? sub.id : "";
+  const status = typeof sub.status === "string" ? sub.status : "";
+  // 首写仅 active：verify 的 `purchased` 语义下平台必回 active；非 active 视为异常
+  // （createSubscription 硬编码 status='active'，非 active 首写会落错状态）。
+  if (id === "" || status !== "active") return null;
+  const expiresAtMs = parseRfc3339Ms(sub.expiresAt);
+  // expiresAt 缺失/零值/早于 now 视为异常（零值 time.Time 会序列成 0001-01-01…）。
+  if (expiresAtMs === null || expiresAtMs <= Date.now()) return null;
+  return { id, status, expiresAtMs, willRenew: sub.willRenew === true };
+}
+
 async function handleUnicpayWebhook(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
   const cfg = runtime.config.billing?.unicpay;
   if (cfg === undefined) {
@@ -4813,62 +4943,26 @@ async function handleUnicpayWebhook(req: IncomingMessage, res: ServerResponse, r
       res.end(JSON.stringify({ ok: true, ignored: "unknown userId" }));
       return;
     }
-    const userId = user.id;
-    const status = typeof body.status === "string" ? body.status : "active";
-    const channel = typeof body.store === "string" ? body.store : "unicpay";
     const goodsId = typeof body.goodsId === "string" ? body.goodsId : "";
-    const plan = (runtime.config.billing?.plans ?? []).find((p) => p.id === goodsId);
-    if (plan === undefined) {
+    const lifecycle = await applySubscriptionLifecycle(runtime, {
+      userId: user.id,
+      goodsId,
+      subscriptionId,
+      status: typeof body.status === "string" ? body.status : "active",
+      expiresAtMs: parseRfc3339Ms(body.expiresAt) ?? Date.now(),
+      willRenew: body.willRenew === true,
+      channel: typeof body.store === "string" ? body.store : "unicpay",
+      eventType,
+    });
+    if (!lifecycle.ok) {
       // fail-closed：未知 planId（目录漂移）不得授予订阅权益（否则「已付费、0 hosts」）。
       // 非 2xx 让平台重试，配置修复后同一事件自动授予。
-      await runtime.store.recordAudit(userId, "billing.unicpay.subscription_unknown_plan", { eventType, goodsId, subscriptionId }, ip);
-      console.error(`[unicpay] ${eventType} unknown planId=${goodsId} subscriptionId=${subscriptionId} userId=${userId}`);
+      await runtime.store.recordAudit(user.id, "billing.unicpay.subscription_unknown_plan", { eventType, goodsId, subscriptionId }, ip);
+      console.error(`[unicpay] ${eventType} unknown planId=${goodsId} subscriptionId=${subscriptionId} userId=${user.id}`);
       writeError(res, 503, "UNKNOWN_PLAN", "unknown subscription planId; retry after catalog sync");
       return;
     }
-    const expiresAt = parseRfc3339Ms(body.expiresAt) ?? Date.now();
-    const now = Date.now();
-    const willRenew = body.willRenew === true;
-    const existing = await runtime.store.getSubscriptionBySubscriptionId(subscriptionId);
-    // H6b 乱序守卫：revoked 对同一 subscriptionId 是终态（再购买会新建 subscriptionId），
-    // 任何迟到的非 revoked 事件（active/grace/expired）整条忽略，不改订阅行、不改 plan —— 尤其防止退款后一条迟到的 expired 走 setPlan(null) 撤权。
-    // 其余更新到期时间只延长（防旧 renewed 把 expires_at 改短）。
-    const staleRevival = existing !== null && existing.status === "revoked" && status !== "revoked";
-    const nextStatus = staleRevival ? "revoked" : status;
-    const nextExpiresAt = existing === null ? expiresAt : Math.max(existing.expiresAt, expiresAt);
-    await runtime.store.withTransaction(async () => {
-      if (existing === null) {
-        await runtime.store.createSubscription(userId, plan?.id ?? goodsId, now, nextExpiresAt, now, { channel, subscriptionId, willRenew });
-      } else if (!staleRevival) {
-        // 同一订阅实体：续订/宽限/到期/换档复用同一行，更新档位、状态与渠道权威到期。
-        await runtime.store.updateSubscriptionBySubscriptionId(subscriptionId, plan?.id ?? goodsId, nextStatus, nextExpiresAt, willRenew);
-      }
-      // R12 赠点事件化：订阅成功发首月；自动续订先结转再发下月；升级换档补发差额（幂等键含 subscriptionId+expiresAt）。
-      if (!staleRevival && plan !== undefined && (plan.bonusCredits ?? 0) > 0) {
-        if (eventType === "subscription.started" && existing === null) {
-          await grantSubscriptionBonus(runtime.store, userId, plan.bonusCredits ?? 0, `sub:${subscriptionId}:${nextExpiresAt}`);
-        } else if (eventType === "subscription.renewed") {
-          await carryOverUserBonus(runtime.store, userId, `sub:${subscriptionId}:${nextExpiresAt}`);
-          await grantSubscriptionBonus(runtime.store, userId, plan.bonusCredits ?? 0, `sub:${subscriptionId}:${nextExpiresAt}`);
-        } else if (eventType === "subscription.changed") {
-          // 换档补差额（B）：升级正差额整额补发；降档不扣回。旧档取自订阅行 plan_id。
-          const oldPlan = existing !== null ? (runtime.config.billing?.plans ?? []).find((p) => p.id === existing.planId) : undefined;
-          const diff = (plan.bonusCredits ?? 0) - (oldPlan?.bonusCredits ?? 0);
-          if (diff > 0) {
-            await grantSubscriptionBonus(runtime.store, userId, diff, `sub:${subscriptionId}:${nextExpiresAt}:change`);
-          }
-        }
-      }
-      if (nextStatus === "active" || nextStatus === "grace") {
-        await runtime.store.setPlan(userId, "subscribed", nextExpiresAt);
-      } else if (nextStatus === "expired") {
-        // R4：到期不再写 NULL（会提权）；交状态机——置 grace（+graceDays），sweepBilling 在宽限期结束降到 free。
-        const graceDays = runtime.config.billing?.graceDays ?? BILLING_DEFAULTS.graceDays;
-        await runtime.store.setPlan(userId, "grace", now + graceDays * 24 * 3600 * 1000);
-      }
-      // revoked / refunded / staleRevival：只记录，不撤权益
-    });
-    await runtime.store.recordAudit(userId, "billing.unicpay.subscription", { eventType, subscriptionId, status: nextStatus, channel }, ip);
+    await runtime.store.recordAudit(user.id, "billing.unicpay.subscription", { eventType, subscriptionId, status: lifecycle.status, channel: lifecycle.channel }, ip);
   } else if (eventType === "payment.succeeded") {
     const paymentId = typeof body.paymentId === "string" ? body.paymentId : "";
     const appOrderId = typeof body.appOrderId === "string" ? body.appOrderId : "";

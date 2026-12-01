@@ -1235,6 +1235,15 @@ export class HubDb {
     if (!subCols.has("channel")) this.db.exec(`ALTER TABLE subscriptions ADD COLUMN channel TEXT`);
     if (!subCols.has("subscription_id")) this.db.exec(`ALTER TABLE subscriptions ADD COLUMN subscription_id TEXT`);
     if (!subCols.has("will_renew")) this.db.exec(`ALTER TABLE subscriptions ADD COLUMN will_renew INTEGER NOT NULL DEFAULT 0`);
+    // 2026-12-01：订阅幂等——同 subscription_id 只允许一行（并发 verify/webhook 双写防线）。
+    // 先清历史重复（每 subscription_id 保留 max(id)，与 updateSubscriptionBySubscriptionId 的"整组更新"
+    // 及 sweepBilling 的 getActiveSubscription(max id) 视图一致），再建唯一索引。
+    this.db.exec(`
+      DELETE FROM subscriptions
+      WHERE subscription_id IS NOT NULL
+        AND id NOT IN (SELECT MAX(id) FROM subscriptions WHERE subscription_id IS NOT NULL GROUP BY subscription_id);
+    `);
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_subscription_id_uniq ON subscriptions(subscription_id) WHERE subscription_id IS NOT NULL;`);
     // 34-payment-order-check：补发需要持久化平台查单凭据（ticket 查单、payment_id 幂等键）。
     const orderCols = new Set(
       (this.db.prepare("PRAGMA table_info(orders)").all() as unknown as Array<{ name: string }>).map((c) => c.name),
@@ -2856,6 +2865,33 @@ export class HubDb {
       .run(userId, planId, startedAt, expiresAt, now, opts?.channel ?? null, opts?.subscriptionId ?? null, opts?.willRenew ? 1 : 0);
     const row = this.db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(Number(info.lastInsertRowid));
     return this.mapSubscription(row as unknown as Record<string, unknown>);
+  }
+
+  /** 并发幂等的建订阅：同 subscription_id 已存在则返回既有行（created=false），否则插入（created=true）。
+   *  依赖 unique(subscription_id) 兜底；INSERT OR IGNORE 命中唯一约束时 changes=0，再回读既有行交调用方走更新。 */
+  createSubscriptionIfAbsent(
+    userId: number,
+    planId: string,
+    startedAt: number,
+    expiresAt: number,
+    now = Date.now(),
+    opts?: { channel?: string | null; subscriptionId?: string | null; willRenew?: boolean },
+  ): { row: SubscriptionRow; created: boolean } {
+    const subscriptionId = opts?.subscriptionId ?? null;
+    const info = this.db
+      .prepare("INSERT OR IGNORE INTO subscriptions (user_id, plan_id, status, started_at, expires_at, created_at, channel, subscription_id, will_renew) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)")
+      .run(userId, planId, startedAt, expiresAt, now, opts?.channel ?? null, subscriptionId, opts?.willRenew ? 1 : 0);
+    if (info.changes > 0) {
+      const row = this.db.prepare("SELECT * FROM subscriptions WHERE id = ?").get(Number(info.lastInsertRowid));
+      return { row: this.mapSubscription(row as unknown as Record<string, unknown>), created: true };
+    }
+    // 命中唯一约束（并发已建）→ 回读既有行，调用方走更新路径收敛到期/状态。
+    const existing = subscriptionId === null ? null : this.getSubscriptionBySubscriptionId(subscriptionId);
+    if (existing === null) {
+      // 理论上不可达（changes=0 只可能因唯一约束或其它约束忽略）；防御性失败，避免静默丢行。
+      throw new Error("createSubscriptionIfAbsent: conflict without existing row");
+    }
+    return { row: existing, created: false };
   }
 
   getActiveSubscription(userId: number): SubscriptionRow | null {

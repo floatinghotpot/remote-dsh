@@ -107,7 +107,13 @@ portal 后台充值页据此渲染档位（不再前端写死；与 `/api/billin
 - `store` = 商店标识字符串，**只允许小写字母、1–32 字符（`^[a-z]{1,32}$`）**；权威枚举由 unicpay 平台维护（如 `apple` / `google` / `huawei`），hub 只做格式校验后**透传、不枚举**——平台新增渠道（如 amazon）时 hub 无需改。
 - `storeProductId`、`receipt` 非空；`receipt` 为商店回执（Apple StoreKit2 JWS / Google purchaseToken / Huawei purchaseData JSON）。
 - `store` 未在平台注册时由 unicpay 返回 `unsupported store`（透传为上游错误）；unicpay 未配置时 `404 NOT_CONFIGURED`。
-- **`purchase` 语义**：只有平台验签成功**且 hub 能完成点数映射**时才返回 `"purchased"`；若 `goodsId` 不在本地点数档位（目录漂移）或缺少 `storeTransactionId`，返回 `"purchase": null`——客户端必须按 transient 处理（保留收据，不 finish/consume），等配置修复后由平台 webhook 重试补入账。
+- **`purchase` 语义（consumable 点数）**：只有平台验签成功**且 hub 能完成点数映射**时才返回 `"purchased"`；若 `goodsId` 不在本地点数档位（目录漂移）或缺少 `storeTransactionId`，返回 `"purchase": null`——客户端必须按 transient 处理（保留收据，不 finish/consume），等配置修复后由平台 webhook 重试补入账。
+- **`purchase` 语义（subscription 订阅）**：平台返回 `goodsType="subscription"` 且 `purchase="purchased"` 时，hub 依据响应中的 `subscription` 事实**即时授予订阅权益**（复用 webhook 同一状态机）：
+  - 有合法 `subscription` 事实（`id` 非空、`status="active"`、`expiresAt` 有效）→ 落订阅行 + `planStatus=subscribed` + 发首月赠点，返回 `"purchased"`；
+  - `goodsId` 不在 `config.billing.plans[]`（目录漂移）→ 返回 `"purchase": null`（fail-closed，SDK 保留收据重试）；
+  - `subscription` 事实缺失或异常（缺 `id` / 非 `active` / `expiresAt` 无效）→ 返回 `"purchase": null`（fail-closed）；
+  - 订阅已 `revoked` 终态（迟到 verify）→ 不复活订阅，但仍返回 `"purchased"`（终态 no-op，避免 SDK 永续重试）；
+  - 旧平台响应无 `subscription` 字段 → 返回 `"purchased"`，权益仍等异步 webhook 授予（不阻塞购买）。
 - **错误语义**（客户端按此分流）：`401` = 鉴权失败（session/HMAC）；`422 invalid_receipt` = 收据无效（终态，可 finish/consume）；`502 channel_error` / 其它 `5xx` = 上游不可用（可重试，保留收据）；`400` = 请求非法；`404` = 未配置 / 未知 store product（配置类，**不得**当收据无效终态）。
 - **webhook `store.purchase.*`**：`goodsId` 未映射时 hub 返回 `503 UNKNOWN_GOODS`（不 ack），由 unicpay outbox 退避重试；配置修复后同一事件自动补入账。
 
