@@ -7,6 +7,12 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [remote-dsh 0.22.2 · rdsh-gateway 0.18.2] - 2026-11-22
+
+### 变更
+
+- **实测窗口扩到 `0.2.2-rc.5`**（gateway、cli）：`0.2.2-rc.3 → 0.2.2-rc.5` 源码核对仅内部改动（liveshare Electron worker 环境变量、llm-deepseek 内容安全、web-search provider 选择），remote-access 契约（spawn / cookie / `/api` / HTML / WS / loopback）零改动。`0.2.2-rc.4`、`0.2.2-rc.5` 进入实测窗口。
+
 ## [remote-dsh 0.22.1 · rdsh-gateway 0.18.1] - 2026-11-16
 
 ### 变更

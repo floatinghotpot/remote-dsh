@@ -358,9 +358,12 @@ export function compareDshVersions(a: string, b: string): number {
  * （LAN 网关 + 真实插件安装：spawn / ready 行 token / 会话 cookie 换发 / `/api` 转发 / HTML 注入 /
  * WS upgrade / `patchLoopbackJs` 命中），插件面板与 App WebView 契约另行核验。
  * 未覆盖：设置面板的真机交互、`/api` 长会话业务、App 真机；见 the internal review record。
+ * 2026-11-22：MAX 扩到 `0.2.2-rc.5` —— rc.3→rc.5 逐项源码核对：仅 liveshare(Electron 进程 env)、
+ * llm-deepseek(内容安全)、web-search(provider 选择) 内部改动；remote-access 契约（spawn / cookie /
+ * `/api` / HTML / WS / loopback）零改动。真机 spawn + 远端访问冒烟待复核。
  */
 export const DSH_COMPAT_MIN = "0.1.1-rc.2";
-export const DSH_COMPAT_MAX = "0.2.2-rc.3";
+export const DSH_COMPAT_MAX = "0.2.2-rc.5";
 
 /**
  * 版本落在实测窗口外时的提示文案（零文档导向：直接给动作指令，用户不查表）。

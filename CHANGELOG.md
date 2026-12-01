@@ -7,6 +7,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [remote-dsh 0.22.2 · rdsh-gateway 0.18.2] - 2026-11-22
+
+### Changed
+
+- **Tested dsh window extended to `0.2.2-rc.5`** (gateway, cli): source review of `0.2.2-rc.3 → 0.2.2-rc.5` shows only internal changes (liveshare Electron worker env, llm-deepseek content safety, web-search provider selection); the remote-access contract (spawn / cookie / `/api` / HTML / WS / loopback) is untouched. `0.2.2-rc.4` and `0.2.2-rc.5` are now inside the window.
+
 ## [remote-dsh 0.22.1 · rdsh-gateway 0.18.1] - 2026-11-16
 
 ### Changed
