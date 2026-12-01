@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { HubDb } from "../src/db.ts";
+import { createSqliteStore, type HubStore } from "../src/store.ts";
+import { TunnelRegistry } from "../src/tunnel.ts";
+import { sweepBilling } from "../src/api.ts";
+import type { HubRuntime } from "../src/api.ts";
+import type { HubConfig } from "../src/config.ts";
+
+/**
+ * billing-sweep.test.ts — sweepBilling 的负路径：
+ * 1) dropHosts 失败不能中断整轮、不能变成 unhandled rejection；
+ * 2) 主机吊销必须先于审计写入。
+ */
+
+const config = { billing: { graceDays: 7, retentionDays: 30 } } as HubConfig;
+
+function makeRuntime(db: HubDb, store: HubStore): HubRuntime {
+  const tunnels = new TunnelRegistry();
+  return { config, store, tunnels } as unknown as HubRuntime;
+}
+
+/** 建一个 active 用户 + 一台主机，并设为已到期的 grace。 */
+function seed(db: HubDb, name: string): ReturnType<HubDb["createUser"]> {
+  const user = db.createUser(name, "hash");
+  db.setPlan(user.id, "grace", Date.now() - 1);
+  db.createHost(`host-${name}`, user.id, `h-${name}`, `tok-${name}`);
+  return user;
+}
+
+test("dropHosts 失败不中断整轮、不影响后续用户", async () => {
+  const db = new HubDb(":memory:");
+  const store = createSqliteStore(db);
+  const bad = seed(db, "bad");
+  const good = seed(db, "good");
+
+  const seen: number[] = [];
+  const wrapped = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === "listHostsByOwner") {
+        return async (ownerId: number) => {
+          seen.push(ownerId);
+          if (ownerId === bad.id) throw new Error("boom");
+          return target.listHostsByOwner(ownerId);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as HubStore;
+
+  const runtime = makeRuntime(db, wrapped);
+  await sweepBilling(runtime, Date.now());
+
+  // 两个用户都应按状态机降到 free（bad 用户的 dropHosts 失败不影响降级本身）。
+  assert.equal(db.getUserById(bad.id)?.planStatus, "free");
+  assert.equal(db.getUserById(good.id)?.planStatus, "free");
+  // bad 抛错之后，good 仍被处理。
+  assert.ok(seen.includes(good.id), `good (${good.id}) should still be processed, seen=[${seen}]`);
+});
+
+test("主机吊销先于降级审计", async () => {
+  const db = new HubDb(":memory:");
+  const store = createSqliteStore(db);
+  const user = seed(db, "order");
+
+  const events: string[] = [];
+  const wrapped = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === "listHostsByOwner") {
+        return async () => {
+          events.push("dropHosts");
+          return target.listHostsByOwner(user.id);
+        };
+      }
+      if (prop === "recordAudit") {
+        return async (...args: unknown[]) => {
+          events.push("recordAudit");
+          return (target.recordAudit as (...a: unknown[]) => Promise<unknown>)(...args);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as HubStore;
+
+  const runtime = makeRuntime(db, wrapped);
+  await sweepBilling(runtime, Date.now());
+
+  const drop = events.indexOf("dropHosts");
+  const audit = events.indexOf("recordAudit");
+  assert.ok(drop !== -1 && audit !== -1, `both events expected, got [${events}]`);
+  assert.ok(drop < audit, `dropHosts should run before audit (drop=${drop}, audit=${audit})`);
+});

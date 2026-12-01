@@ -5287,6 +5287,11 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
   const graceDays = billing?.graceDays ?? BILLING_DEFAULTS.graceDays;
   const retentionDays = billing?.retentionDays ?? BILLING_DEFAULTS.retentionDays;
   const day = 24 * 3600 * 1000;
+  // Bound per-pass work so a large expiry batch cannot hold the advisory-lock
+  // connection too long; the remaining users continue on the next minute.
+  const MAX_PER_PASS = 200;
+  const startedAt = Date.now();
+  let handled = 0;
   const dropHosts = async (userId: number): Promise<void> => {
     for (const host of await runtime.store.listHostsByOwner(userId)) {
       const conn = runtime.tunnels.get(host.id);
@@ -5295,33 +5300,49 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
       await revokeHostInMultiInstance(runtime, host.id); // 71 B5
     }
   };
+  // Await + catch: host revocation must finish before the audit is written, and
+  // a single user's failure must not abort the whole pass (nor become an
+  // unhandled rejection that crashes the process).
+  const dropHostsSafely = async (userId: number): Promise<void> => {
+    try {
+      await dropHosts(userId);
+    } catch (err) {
+      console.error("[hub] sweepBilling: dropHosts failed for user", userId, err instanceof Error ? err.message : err);
+    }
+  };
   for (const user of await runtime.store.listUsers()) {
+    if (handled >= MAX_PER_PASS) break;
     if (user.accountStatus !== "active") continue;
     // E1：plan-null 账号被手工设了到期（billing 路径总带 planStatus，不会走到这）→ 到期硬降 free
     if (user.planStatus === null && user.planExpiresAt !== null && user.planExpiresAt <= now) {
+      handled++;
       await runtime.store.setPlan(user.id, "free", null);
       await runtime.store.setFreeSince(user.id, now);
       await clearUserBonus(runtime.store, user.id);
-      dropHosts(user.id);
+      await dropHostsSafely(user.id);
       await runtime.store.recordAudit(user.id, "billing.expired", { from: "manual-expiry" }, "");
       continue;
     }
     if (user.planStatus === null || user.planExpiresAt === null) continue;
     if (user.planStatus === "trial" || user.planStatus === "subscribed") {
       if (user.planExpiresAt <= now) {
+        handled++;
         await runtime.store.setPlan(user.id, "grace", now + graceDays * day);
         await runtime.store.recordAudit(user.id, "billing.grace", { from: user.planStatus }, "");
       }
     } else if (user.planStatus === "grace" && user.planExpiresAt <= now) {
+      handled++;
       await runtime.store.setPlan(user.id, "free", null);
       await runtime.store.setFreeSince(user.id, now);
       const sub = await runtime.store.getActiveSubscription(user.id);
       if (sub !== null) await runtime.store.setSubscriptionStatus(sub.id, "expired");
       await clearUserBonus(runtime.store, user.id);
-      dropHosts(user.id);
+      await dropHostsSafely(user.id);
       await runtime.store.recordAudit(user.id, "billing.downgraded", { to: "free" }, "");
     }
   }
+  const elapsedMs = Date.now() - startedAt;
+  if (elapsedMs > 30_000) console.warn(`[hub] sweepBilling slow: ${elapsedMs}ms (handled=${handled})`);
   // 30 天数据保留：free 且超期的 host 记录删除（R6）
   await runtime.store.purgeExpiredFreeHosts(now, retentionDays * day);
 }
