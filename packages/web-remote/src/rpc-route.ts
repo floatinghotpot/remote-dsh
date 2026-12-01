@@ -232,7 +232,7 @@ export async function handleRpcRoute(
         },
         (error) => {
           clearTimeout(t);
-          reject(error);
+          reject(error instanceof Error ? error : new Error(String(error)));
         },
       );
     });

@@ -11,7 +11,7 @@ type Asyncify<F> = F extends (...args: infer A) => infer R ? (...args: A) => Pro
  * 另附 `withTransaction`：把多语句写包成一个事务（SQLite 传 `HubDb`，PG 传 `PoolClient`）。
  */
 export type HubStore = {
-  [K in keyof HubDb as HubDb[K] extends (...args: any[]) => any ? K : never]: Asyncify<HubDb[K]>;
+  [K in keyof HubDb as HubDb[K] extends (...args: never[]) => unknown ? K : never]: Asyncify<HubDb[K]>;
 } & {
   // tx 类型在两端不同（HubDb / PoolClient），故用 unknown；事务体通过 store 自身方法访问数据。
   withTransaction<T>(fn: (tx: unknown) => Promise<T> | T): Promise<T>;

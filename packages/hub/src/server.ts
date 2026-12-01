@@ -235,16 +235,18 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
   setInterval(sweepLogged, 60 * 1000).unref();
 
   // 用量定时 flush（每分钟）：内存累计 → usage_daily（分批事务，幂等 MAX 合并）
-  setInterval(async () => {
-    try {
-      await runtime.usage.flush();
-      const st = runtime.usage.stats();
-      if (st.lastFlushRows > 0) {
-        console.log(`[usage] flushed ${st.lastFlushRows} rows in ${st.lastFlushMs}ms (dirty=${st.dirty}, rows=${st.rows})`);
+  setInterval(() => {
+    void (async () => {
+      try {
+        await runtime.usage.flush();
+        const st = runtime.usage.stats();
+        if (st.lastFlushRows > 0) {
+          console.log(`[usage] flushed ${st.lastFlushRows} rows in ${st.lastFlushMs}ms (dirty=${st.dirty}, rows=${st.rows})`);
+        }
+      } catch (err) {
+        console.error("[usage] flush failed:", err instanceof Error ? err.message : err);
       }
-    } catch (err) {
-      console.error("[usage] flush failed:", err instanceof Error ? err.message : err);
-    }
+    })();
   }, 60 * 1000).unref();
 
   // 在线状态过期清理（惰性读取之外，保证 size/指标不虚高）
@@ -272,57 +274,59 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
 
   const eventsServer = createEventsServer(runtime.events);
 
-  server.on("upgrade", async (req, socket, head) => {
-    let pathname = "";
-    let hostId: string | undefined;
-    try {
-      const url = new URL(req.url ?? "/", "http://rdsh.local");
-      pathname = url.pathname;
-      const cookies = parseCookies(req.headers.cookie);
-      hostId = cookies[HOST_COOKIE];
+  server.on("upgrade", (req, socket, head) => {
+    void (async () => {
+      let pathname = "";
+      let hostId: string | undefined;
+      try {
+        const url = new URL(req.url ?? "/", "http://rdsh.local");
+        pathname = url.pathname;
+        const cookies = parseCookies(req.headers.cookie);
+        hostId = cookies[HOST_COOKIE];
 
-      if (pathname === TUNNEL_PATH) {
-        await handleTunnelUpgrade(req, socket, head, runtime, url);
-        return;
-      }
-      // portal 的在线推送（无 host 上下文时）
-      if (pathname === "/api/events" && hostId === undefined) {
-        handleEventsUpgrade(req, socket, head, runtime, eventsServer);
-        return;
-      }
-      // /h/<hostId>/ 的 WS：剥前缀 + path 化 host（多标签隔离；cookie 由进入的 HTTP 请求已设）
-      const h = /^\/h\/([^/]+)(\/.*)?$/.exec(pathname);
-      if (h !== null) {
-        const pathHostId = decodeURIComponent(h[1]!);
-        const rest = h[2] ?? "/";
-        if (rest === "/e2e") {
-          await handleRawUpgrade(req, socket, head, runtime, pathHostId);
-        } else {
-          await handleRelayUpgrade(req, socket, head, runtime, rest + url.search, pathHostId);
+        if (pathname === TUNNEL_PATH) {
+          await handleTunnelUpgrade(req, socket, head, runtime, url);
+          return;
         }
-        return;
+        // portal 的在线推送（无 host 上下文时）
+        if (pathname === "/api/events" && hostId === undefined) {
+          handleEventsUpgrade(req, socket, head, runtime, eventsServer);
+          return;
+        }
+        // /h/<hostId>/ 的 WS：剥前缀 + path 化 host（多标签隔离；cookie 由进入的 HTTP 请求已设）
+        const h = /^\/h\/([^/]+)(\/.*)?$/.exec(pathname);
+        if (h !== null) {
+          const pathHostId = decodeURIComponent(h[1]!);
+          const rest = h[2] ?? "/";
+          if (rest === "/e2e") {
+            await handleRawUpgrade(req, socket, head, runtime, pathHostId);
+          } else {
+            await handleRelayUpgrade(req, socket, head, runtime, rest + url.search, pathHostId);
+          }
+          return;
+        }
+        // 有 host 上下文（旧 cookie 兼容）：根路径 WS（DSH 的 events.mux / events.host）
+        if (pathname === "/e2e" && hostId !== undefined) {
+          await handleRawUpgrade(req, socket, head, runtime);
+          return;
+        }
+        if (hostId !== undefined) {
+          await handleRelayUpgrade(req, socket, head, runtime, pathname + url.search);
+          return;
+        }
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+      } catch (err) {
+        // 意外异常（DB 不可达、wss.handleUpgrade 抛错、E2EE 帧解析失败等）只销毁 socket，
+        // 客户端拿不到原因；这里补一行结构化日志（pathname 不含 query，避免泄露 ?token=）。
+        console.error("[hub] ws upgrade failed:", {
+          pathname,
+          hasHost: hostId !== undefined,
+          error: err instanceof Error ? err.message : err,
+        });
+        socket.destroy();
       }
-      // 有 host 上下文（旧 cookie 兼容）：根路径 WS（DSH 的 events.mux / events.host）
-      if (pathname === "/e2e" && hostId !== undefined) {
-        await handleRawUpgrade(req, socket, head, runtime);
-        return;
-      }
-      if (hostId !== undefined) {
-        await handleRelayUpgrade(req, socket, head, runtime, pathname + url.search);
-        return;
-      }
-      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-      socket.destroy();
-    } catch (err) {
-      // 意外异常（DB 不可达、wss.handleUpgrade 抛错、E2EE 帧解析失败等）只销毁 socket，
-      // 客户端拿不到原因；这里补一行结构化日志（pathname 不含 query，避免泄露 ?token=）。
-      console.error("[hub] ws upgrade failed:", {
-        pathname,
-        hasHost: hostId !== undefined,
-        error: err instanceof Error ? err.message : err,
-      });
-      socket.destroy();
-    }
+    })();
   });
 
   await new Promise<void>((resolve, reject) => {
