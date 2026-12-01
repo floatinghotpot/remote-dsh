@@ -10,7 +10,7 @@
 import type { Pool } from "pg";
 import { mapUser, q, one } from "./mappers.ts";
 import { withTransaction, txDb } from "../pg.ts";
-import type { UserRow } from "../db.ts";
+import type { UserRow, DueBillingUserRow } from "../db.ts";
 import type { HubStore } from "../store.ts";
 
 export function users(pool: Pool): Pick<
@@ -23,6 +23,7 @@ export function users(pool: Pool): Pick<
   | "getUserByName"
   | "getUserById"
   | "listUsers"
+  | "listUsersDueForBilling"
   | "listUsersSince"
   | "listUserDeletionsSince"
   | "countUsers"
@@ -124,6 +125,20 @@ export function users(pool: Pool): Pick<
 
     listUsers: async (): Promise<UserRow[]> => {
       return (await q<Record<string, unknown>>(txDb(pool), "SELECT * FROM users ORDER BY id")).rows.map(mapUser);
+    },
+
+    listUsersDueForBilling: async (nowMs: number): Promise<DueBillingUserRow[]> => {
+      const { rows } = await q<Record<string, unknown>>(
+        txDb(pool),
+        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= $1",
+        [nowMs],
+      );
+      return rows.map((r) => ({
+        id: Number(r.id),
+        accountStatus: String(r.account_status ?? "active"),
+        planStatus: r.plan_status === null || r.plan_status === undefined ? null : String(r.plan_status),
+        planExpiresAt: r.plan_expires_at === null || r.plan_expires_at === undefined ? null : Number(r.plan_expires_at),
+      }));
     },
 
     /** 增量拉取（`change_seq > since`）：70 A1 缓存刷新用，O(变化量)。 */

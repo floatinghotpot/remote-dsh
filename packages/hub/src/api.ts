@@ -5310,7 +5310,7 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
       console.error("[hub] sweepBilling: dropHosts failed for user", userId, err instanceof Error ? err.message : err);
     }
   };
-  for (const user of await runtime.store.listUsers()) {
+  for (const user of await runtime.store.listUsersDueForBilling(now)) {
     if (handled >= MAX_PER_PASS) break;
     if (user.accountStatus !== "active") continue;
     // E1：plan-null 账号被手工设了到期（billing 路径总带 planStatus，不会走到这）→ 到期硬降 free

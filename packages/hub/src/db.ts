@@ -67,6 +67,9 @@ export interface UserRow {
   changeSeq: number;
 }
 
+/** 计费扫描专用投影：只取到期判定所需字段，避免每 60s 把整行（含凭据）读进内存。 */
+export type DueBillingUserRow = Pick<UserRow, "id" | "accountStatus" | "planStatus" | "planExpiresAt">;
+
 export interface HostRow {
   id: string;
   ownerId: number;
@@ -1595,6 +1598,20 @@ export class HubDb {
 
   listUsers(): UserRow[] {
     return (this.db.prepare("SELECT * FROM users ORDER BY id").all() as unknown as Array<Record<string, unknown>>).map((r) => this.mapUser(r));
+  }
+
+  listUsersDueForBilling(nowMs: number): DueBillingUserRow[] {
+    const rows = this.db
+      .prepare(
+        "SELECT id, account_status, plan_status, plan_expires_at FROM users WHERE account_status = 'active' AND plan_expires_at IS NOT NULL AND plan_expires_at <= ?",
+      )
+      .all(nowMs) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      accountStatus: String(r.account_status ?? "active"),
+      planStatus: r.plan_status === null || r.plan_status === undefined ? null : String(r.plan_status),
+      planExpiresAt: r.plan_expires_at === null || r.plan_expires_at === undefined ? null : Number(r.plan_expires_at),
+    }));
   }
 
   /**

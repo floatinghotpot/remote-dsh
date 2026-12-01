@@ -40,6 +40,13 @@ test("PgStore 对拍：users/hosts/ledger/order/usage/audit/meta/routers", async
     await store.setEmail(u.id, "alice@test.local");
     assert.equal((await store.getUserByEmail("alice@test.local"))?.id, u.id);
 
+    // listUsersDueForBilling：只投影 4 列，且只返回 active 且已到期的用户。
+    const now = Date.now();
+    await store.setPlan(u.id, "grace", now - 1);
+    const due = await store.listUsersDueForBilling(now);
+    assert.deepEqual(due.map((x) => x.id).sort((a, b) => a - b), [u.id]);
+    assert.deepEqual(Object.keys(due[0]!).sort(), ["accountStatus", "id", "planExpiresAt", "planStatus"]);
+
     // hosts
     const h = await store.createHost("h1", u.id, "pc", "tokhash", undefined, "2026-10-19T00:00:00.000Z");
     assert.equal(h.ownerId, u.id);

@@ -90,3 +90,27 @@ test("主机吊销先于降级审计", async () => {
   assert.ok(drop !== -1 && audit !== -1, `both events expected, got [${events}]`);
   assert.ok(drop < audit, `dropHosts should run before audit (drop=${drop}, audit=${audit})`);
 });
+
+test("listUsersDueForBilling 与 listUsers 过滤结果等价", async () => {
+  const db = new HubDb(":memory:");
+  const store = createSqliteStore(db);
+  const now = Date.now();
+
+  const expired = db.createUser("expired", "hash");
+  db.setPlan(expired.id, "grace", now - 1);
+  const future = db.createUser("future", "hash");
+  db.setPlan(future.id, "subscribed", now + 60_000);
+  const noExpiry = db.createUser("no-expiry", "hash");
+  db.setPlan(noExpiry.id, "free", null);
+  const banned = db.createUser("banned", "hash");
+  db.setPlan(banned.id, "grace", now - 1);
+  db.setAccountStatus(banned.id, "banned");
+
+  const expected = (await store.listUsers())
+    .filter((u) => u.accountStatus === "active" && u.planExpiresAt !== null && u.planExpiresAt <= now)
+    .map((u) => u.id)
+    .sort((a, b) => a - b);
+  const actual = (await store.listUsersDueForBilling(now)).map((u) => u.id).sort((a, b) => a - b);
+
+  assert.deepEqual(actual, expected);
+});
