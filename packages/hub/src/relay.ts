@@ -7,7 +7,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import type { WebSocket } from "ws";
 import { MAX_PAYLOAD_LENGTH } from "rdsh-tunnel";
 import { writeError } from "./api.ts";
 import { parseCookies, HOST_COOKIE, hostCookie, rootDomain } from "./server.ts";
@@ -254,7 +253,7 @@ export async function handleRelayUpgrade(req: IncomingMessage, socket: Duplex, h
       },
     });
 
-    clientWs.on("message", (data, isBinary) => {
+    clientWs.on("message", (data, _isBinary) => {
       const buf = Array.isArray(data)
         ? Buffer.concat(data as Buffer[])
         : Buffer.isBuffer(data)

@@ -8,7 +8,6 @@
  *   bonus_current 本周期新发的赠点（下周期末作废）
  * 赠点由「订阅生命周期事件」驱动（订阅发首月、续订发下月+结转、到期清零），不再是自然月定时器。
  */
-import type { HubDb } from "./db.ts";
 import type { HubStore } from "./store.ts";
 
 /** 1 点数 = 10000 微单位。 */

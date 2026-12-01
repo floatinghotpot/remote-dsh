@@ -9,9 +9,6 @@
  * 06-dsh-plugin 重构（D13 钩子落地）：`join()`（CLI 形态，spawn dsh + 信号退出）
  * 拆出 `startJoin()`（no-spawn、外部 target、可停止、onState/onLog）——插件复用。
  */
-import { readFileSync } from "node:fs";
-import { dirname, join as joinPath } from "node:path";
-import { fileURLToPath } from "node:url";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { hostname as osHostname } from "node:os";

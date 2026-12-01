@@ -181,7 +181,7 @@ export function llmCatalog(
       return r.rowCount > 0;
     },
 
-    setLlmRouterEnabled: async (id: string, enabled: boolean, now = Date.now()): Promise<boolean> => {
+    setLlmRouterEnabled: async (id: string, enabled: boolean, _now = Date.now()): Promise<boolean> => {
       const status = enabled ? "active" : "disabled";
       const r = await q(txDb(pool), "UPDATE llm_routers SET status = $1 WHERE id = $2", [status, id]);
       return r.rowCount > 0;

@@ -211,7 +211,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
   };
 }
 
-function pairOrLogin(ctx: HttpContext): string {
+function pairOrLogin(_ctx: HttpContext): string {
   return "/login";
 }
 

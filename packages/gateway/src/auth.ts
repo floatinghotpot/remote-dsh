@@ -5,7 +5,7 @@
  * 改密（passwd）会使 `auth.version + 1` —— 会话校验绑定版本，旧会话立即失效。
  */
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { readFile, writeFile, rename } from "node:fs/promises";
+import { writeFile, rename } from "node:fs/promises";
 import { loadConfig, normalizeConfig } from "./config.ts";
 import type { RdshConfig, AuthUser } from "./config.ts";
 

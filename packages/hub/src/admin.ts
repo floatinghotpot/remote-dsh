@@ -5,7 +5,7 @@
  * 每个写操作内部做角色断言 + 写审计（source='admin'、actorUserId、reason）。
  * 只做数据层变更；隧道终止等 runtime 副作用由调用方（api.ts）负责。
  */
-import type { AuditEventRow, HostRow, RelayJoinEventRow, NodeRow, OrderRow, PaymentRow, SubscriptionRow, UserRow } from "./db.ts";
+import type { AuditEventRow, HostRow, RelayJoinEventRow, NodeRow, PaymentRow, SubscriptionRow, UserRow } from "./db.ts";
 import type { HubStore } from "./store.ts";
 import { grantSubscriptionBonus } from "./credits.ts";
 import { hashPassword } from "./auth.ts";

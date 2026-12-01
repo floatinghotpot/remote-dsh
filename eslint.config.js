@@ -45,9 +45,18 @@ export default tseslint.config(
       "no-undef": "off",
       // Pure style: 103 hits, `tsc` already proves the assertions are safe.
       "@typescript-eslint/no-unnecessary-type-assertion": "off",
+      // Pure style, low signal for this codebase (let/union shapes are valid).
+      "prefer-const": "off",
+      "@typescript-eslint/no-redundant-type-constituents": "off",
       // Real signal (the `'$e'` class), but most hits are `String(unknown)`
       // after an explicit null guard — needs per-site triage, so warn for now.
       "@typescript-eslint/no-base-to-string": "warn",
+      // `_`-prefixed params/locals are the repo's convention for
+      // "intentionally unused" (interface conformance, destructuring).
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
+      ],
     },
   },
 );

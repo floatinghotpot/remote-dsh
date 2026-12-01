@@ -7,7 +7,6 @@
 import type { WebSocket } from "ws";
 import { FrameParser, FRAME_TYPE, jsonPayload, parseJsonPayload, encodeFrame, FLAG_E2E, isUnknownCoreType } from "rdsh-tunnel";
 import type { Frame } from "rdsh-tunnel";
-import { ProtocolError } from "rdsh-tunnel";
 
 /** 流级处理器：hub 侧一个 stream（浏览器请求/WS 升级）的隧道侧回调。 */
 export interface StreamHandler {

@@ -15,7 +15,6 @@ import { VOICE_DEFAULTS } from "./config.ts";
 import { authenticateService, parseCapabilities, readJson } from "./internal-llm.ts";
 import { randomToken, sha256 } from "./jwt.ts";
 import { decryptKeyRow, listEnabledKeys } from "./llm-upstream-keys.ts";
-import type { LlmUpstreamKeyRow } from "./db.ts";
 
 
 /** 封签 info 前缀（与 Go 路由的解密侧一致）。 */

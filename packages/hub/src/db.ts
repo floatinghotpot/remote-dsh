@@ -3711,7 +3711,7 @@ export class HubDb {
     return rows.map((r) => this.mapLlmKey(r));
   }
 
-  revokeLlmKey(id: string, now = Date.now()): boolean {
+  revokeLlmKey(id: string, _now = Date.now()): boolean {
     const info = this.db.prepare("UPDATE llm_keys SET status = 'revoked' WHERE id = ? AND status = 'active'").run(id);
     return info.changes > 0;
   }
@@ -3727,7 +3727,7 @@ export class HubDb {
   }
 
   /** 吊销某 host 名下所有 active 的 key（host 吊销时调用；保留审计记录）。 */
-  revokeLlmKeysByHost(hostId: string, now = Date.now()): number {
+  revokeLlmKeysByHost(hostId: string, _now = Date.now()): number {
     const info = this.db.prepare("UPDATE llm_keys SET status = 'revoked' WHERE host_id = ? AND status = 'active'").run(hostId);
     return Number(info.changes);
   }
@@ -4086,7 +4086,7 @@ export class HubDb {
     return info.changes > 0;
   }
 
-  setLlmRouterEnabled(id: string, enabled: boolean, now = Date.now()): boolean {
+  setLlmRouterEnabled(id: string, enabled: boolean, _now = Date.now()): boolean {
     const status = enabled ? "active" : "disabled";
     return this.db.prepare("UPDATE llm_routers SET status = ? WHERE id = ?").run(status, id).changes > 0;
   }

@@ -4,7 +4,7 @@
  * 帧头：magic "RDSH"(4B) | version(1B) | flags(1B) | type(1B) | streamId(4B BE) | length(4B BE)
  * 跨语言契约：TS ↔ Go 必须逐字段一致；变更先改 PROTOCOL.md。
  */
-import { MAGIC, PROTOCOL_VERSION, FRAME_TYPE, CORE_TYPE_MAX } from "./constants.ts";
+import { MAGIC, PROTOCOL_VERSION, FRAME_TYPE } from "./constants.ts";
 export { MAGIC, PROTOCOL_VERSION, FRAME_TYPE };
 
 /** 帧分域（A1）：`type < 0x80` 核心帧（未知 = 协议错误）；`≥ 0x80` 扩展帧（未知 = 忽略）。 */

@@ -3,7 +3,7 @@
  */
 import type { Pool } from "pg";
 import { mapServiceToken, mapLlmKey, one, q } from "./mappers.ts";
-import { txDb, withTransaction } from "../pg.ts";
+import { txDb } from "../pg.ts";
 import type { ServiceTokenRow, LlmKeyRow, LlmUsageDailyRow } from "../db.ts";
 import type { HubStore } from "../store.ts";
 
