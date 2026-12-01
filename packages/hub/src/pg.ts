@@ -51,7 +51,7 @@ export function createPgPool(connectionString: string, opts: PgPoolOptions = {})
   });
 }
 
-async function migrationsDir(): Promise<string> {
+function migrationsDir(): string {
   // dist/ 与 migrations/ 相邻（见 package.json files）；npm 打包后仍可解析。
   return join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", "pg");
 }
@@ -74,7 +74,7 @@ export async function migratePg(pool: Pool, source = "unknown"): Promise<string[
       await lock.query(`CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at bigint NOT NULL)`);
       await lock.query(`ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS source text`);
       await lock.query(`ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS pid integer`);
-      const dir = await migrationsDir();
+      const dir = migrationsDir();
       const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
       const applied: string[] = [];
       for (const f of files) {

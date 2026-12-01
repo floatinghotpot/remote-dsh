@@ -1332,7 +1332,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
 
   // ---- 认证端点 ----
   if (path === "/api/capabilities" && method === "GET") {
-    await handleCapabilities(req, res, runtime);
+    handleCapabilities(req, res, runtime);
     return true;
   }
   if (path === "/api/auth/login" && method === "POST") {
@@ -1494,7 +1494,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
     return true;
   }
   if (path === "/api/billing/plans" && method === "GET") {
-    await handleBillingPlans(req, res, runtime);
+    handleBillingPlans(req, res, runtime);
     return true;
   }
   if (path === "/api/billing/subscription" && method === "GET") {
@@ -1534,7 +1534,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
     return true;
   }
   if (path === "/api/credits/tiers" && method === "GET") {
-    await handleCreditsTiers(req, res, runtime);
+    handleCreditsTiers(req, res, runtime);
     return true;
   }
   if (path === "/api/billing/order/check" && method === "POST") {
@@ -1542,7 +1542,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
     return true;
   }
   if (path === "/api/wechat/oauth/authorize" && method === "GET") {
-    await handleWechatOauthAuthorize(req, res, runtime);
+    handleWechatOauthAuthorize(req, res, runtime);
     return true;
   }
   if (path === "/api/wechat/oauth/callback" && method === "GET") {
@@ -1558,7 +1558,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
     return true;
   }
   if (path === "/api/account/2fa/enable" && method === "POST") {
-    await handleEnable2fa(req, res, runtime);
+    handleEnable2fa(req, res, runtime);
     return true;
   }
   if (path === "/api/account/2fa/verify" && method === "POST") {
@@ -1738,7 +1738,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
 }
 
 /** 公开客户端能力：注册开关/通道可用性（注册页、找回密码页显隐入口用，未认证）。 */
-async function handleCapabilities(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+function handleCapabilities(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): void {
   res.writeHead(200, { "content-type": "application/json" });
   res.end(
     JSON.stringify({
@@ -3004,7 +3004,7 @@ async function handleCreditsDailySpend(req: IncomingMessage, res: ServerResponse
 }
 
 /** 点数充值档位（公开，与 `/api/billing/plans` 同理 —— 档位与价格属公开营销信息）。 */
-async function handleCreditsTiers(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+function handleCreditsTiers(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): void {
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ tiers: runtime.config.billing?.credits ?? [] }));
 }
@@ -5104,7 +5104,7 @@ async function handleUnicpayWebhook(req: IncomingMessage, res: ServerResponse, r
   res.end(JSON.stringify({ ok: true }));
 }
 
-async function handleBillingPlans(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+function handleBillingPlans(_req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): void {
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ plans: runtime.config.billing?.plans ?? [] }));
 }
@@ -5130,7 +5130,7 @@ function wechatOauthUrl(cfg: { appid: string; baseUrl: string }, redirect: strin
   return `https://open.weixin.qq.com/connect/oauth2/authorize?appid=${cfg.appid}&redirect_uri=${redirectUri}&response_type=code&scope=snsapi_base&state=${state}#wechat_redirect`;
 }
 
-async function handleWechatOauthAuthorize(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+function handleWechatOauthAuthorize(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): void {
   const auth = authenticate(req, runtime);
   if (auth === null) {
     writeError(res, 401, "UNAUTHORIZED", "missing or invalid session");
@@ -5343,7 +5343,7 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
   await runtime.store.purgeExpiredFreeHosts(now, retentionDays * day);
 }
 
-async function handleEnable2fa(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+function handleEnable2fa(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): void {
   const auth = authenticate(req, runtime);
   if (auth === null) {
     writeError(res, 401, "UNAUTHORIZED", "missing or invalid session");

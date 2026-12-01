@@ -75,8 +75,8 @@ export function createPgStore(pool: Pool): HubStore {
       await pool.end();
     },
     // backupTo 是 SQLite 的 VACUUM INTO；PostgreSQL 走 pg_dump（43c 迁移工具 / 托管备份）。
-    backupTo: async (_targetPath: string) => {
-      throw new Error("backupTo is SQLite-only; use pg_dump for PostgreSQL");
+    backupTo: (_targetPath: string): Promise<void> => {
+      return Promise.reject(new Error("backupTo is SQLite-only; use pg_dump for PostgreSQL"));
     },
   } as HubStore;
 }

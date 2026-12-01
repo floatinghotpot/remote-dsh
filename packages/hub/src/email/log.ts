@@ -10,7 +10,7 @@ import type { EmailMessage, EmailSender } from "./types.ts";
 
 export function createLogSender(): EmailSender {
   return {
-    async send(msg: EmailMessage): Promise<void> {
+    send(msg: EmailMessage): Promise<void> {
       const body = msg.text ?? msg.html ?? "";
       const line = `${new Date().toISOString()} to=${msg.to} subject=${msg.subject}\n${body}\n`;
       try {
@@ -20,6 +20,7 @@ export function createLogSender(): EmailSender {
       }
       // 打到 stdout（systemd 下进 journalctl），正文含 PIN，便于验证
       console.log(`[email:log] to=${msg.to} subject=${msg.subject}\n${body}`);
+      return Promise.resolve();
     },
   };
 }

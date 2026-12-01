@@ -10,7 +10,7 @@ import type { SmsMessage, SmsSender } from "./types.ts";
 
 export function createLogSender(): SmsSender {
   return {
-    async send(msg: SmsMessage): Promise<void> {
+    send(msg: SmsMessage): Promise<void> {
       const line = `${new Date().toISOString()} to=${msg.to} code=${msg.code}\n`;
       try {
         appendFileSync(join(homedir(), ".rdsh", "hub-sms.log"), line);
@@ -19,6 +19,7 @@ export function createLogSender(): SmsSender {
       }
       // 打到 stdout（systemd 下进 journalctl），正文含验证码，便于验证
       console.log(`[sms:log] to=${msg.to} code=${msg.code}`);
+      return Promise.resolve();
     },
   };
 }
