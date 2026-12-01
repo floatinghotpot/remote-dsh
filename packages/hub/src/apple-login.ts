@@ -117,8 +117,8 @@ export async function verifyAppleIdToken(
   let header: Record<string, unknown>;
   let payload: Record<string, unknown>;
   try {
-    header = JSON.parse(Buffer.from(h, "base64url").toString("utf8"));
-    payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+    header = JSON.parse(Buffer.from(h, "base64url").toString("utf8")) as Record<string, unknown>;
+    payload = JSON.parse(Buffer.from(p, "base64url").toString("utf8")) as Record<string, unknown>;
   } catch {
     return null;
   }

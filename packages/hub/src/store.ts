@@ -21,7 +21,7 @@ export type HubStore = {
 export function createSqliteStore(db: HubDb): HubStore {
   const proxy = new Proxy(db, {
     get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver);
+      const value: unknown = Reflect.get(target, prop, receiver);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => Promise.resolve((value as (...a: unknown[]) => unknown).apply(target, args));
     },

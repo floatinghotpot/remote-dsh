@@ -66,7 +66,7 @@ export async function migratePg(pool: Pool, source = "unknown"): Promise<string[
   try {
     // 迁移属长时操作：阻塞取锁与 0002/0013 的大表 ALTER 都可能超过池默认超时，
     // 故同时放宽 statement_timeout / lock_timeout（否则并发等待或长 DDL 会被「canceling statement due to timeout」掐断）。
-    savedStatementTimeout = (await lock.query("SHOW statement_timeout")).rows[0].statement_timeout;
+    savedStatementTimeout = (await lock.query<{ statement_timeout: string }>("SHOW statement_timeout")).rows[0]!.statement_timeout;
     await lock.query("SET statement_timeout = 0");
     await lock.query("SET lock_timeout = 0");
     await lock.query(`SELECT pg_advisory_lock(hashtext($1)::bigint)`, [MIGRATION_LOCK_KEY]);

@@ -102,7 +102,7 @@ export async function serveHub(opts: HubServeOptions): Promise<void> {
     const pool = createPgPool(config.db?.dsn ?? "");
     pgPool = pool;
     await migratePg(pool, "serve");
-    dbSize = async () => Number((await pool.query("SELECT pg_database_size(current_database()) AS s")).rows[0]!.s);
+    dbSize = async () => Number((await pool.query<{ s: string }>("SELECT pg_database_size(current_database()) AS s")).rows[0]!.s);
     // Q9：用户缓存（预加载 + 5s 增量刷新 + 写路径同步失效）。
     // 70 A1：reload 从全表改增量（change_seq > lastSeq），CPU/GC 从 O(注册数) 降为 O(变化量)。
     cache = new Map<number, UserRow>();

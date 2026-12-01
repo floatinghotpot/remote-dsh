@@ -850,7 +850,7 @@ async function handleDb(args: string[], configPath?: string): Promise<void> {
         console.log("connect   : ok");
         let applied = "unknown";
         try {
-          applied = String((await pool.query("SELECT COUNT(*) AS c FROM schema_migrations")).rows[0]?.c ?? "?");
+          applied = String((await pool.query<{ c: string }>("SELECT COUNT(*) AS c FROM schema_migrations")).rows[0]?.c ?? "?");
         } catch {
           applied = "0（schema_migrations 不存在，尚未迁移）";
         }

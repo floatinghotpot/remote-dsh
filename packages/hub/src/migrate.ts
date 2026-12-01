@@ -106,7 +106,7 @@ export async function copy(source: string, dsn: string, dryRun = false): Promise
       // 重置 identity 序列：显式 id 插入不推进序列，否则迁移后新插入会与已迁 id 冲突
       for (const t of TABLES) {
         if (!sqliteColumns(db, t).includes("id")) continue; // 无 id 列的表跳过（junction/无代理 id）
-        const seq = (await client.query("SELECT pg_get_serial_sequence($1, 'id') AS s", [t])).rows[0]?.s as string | null;
+        const seq = (await client.query<{ s: string | null }>("SELECT pg_get_serial_sequence($1, 'id') AS s", [t])).rows[0]?.s;
         if (seq === null || seq === undefined) continue;
         await client.query(`SELECT setval('${seq}', COALESCE((SELECT MAX(id) FROM ${t}), 1))`);
       }
@@ -132,7 +132,7 @@ export async function verify(source: string, dsn: string): Promise<MigrateReport
   try {
     for (const t of TABLES) {
       const s = Number((db.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get() as { c: number }).c);
-      const p = Number((await pool.query(`SELECT COUNT(*) AS c FROM ${t}`)).rows[0]!.c);
+      const p = Number((await pool.query<{ c: string }>(`SELECT COUNT(*) AS c FROM ${t}`)).rows[0]!.c);
       if (s !== p) mismatches.push(`${t}: sqlite=${s} pg=${p}`);
     }
     const ledgerSql = `SELECT COUNT(*) AS rows, COALESCE(SUM(delta),0) AS sum_delta, COALESCE(SUM(CASE WHEN bucket='purchased' THEN delta END),0) AS purchased`;
@@ -154,13 +154,13 @@ export async function verify(source: string, dsn: string): Promise<MigrateReport
       ["refresh_tokens", "user_id", "users", "id"],
     ];
     for (const [t, col, pt, pcol] of fks) {
-      const orphans = Number((await pool.query(`SELECT COUNT(*) AS c FROM ${t} c LEFT JOIN ${pt} p ON c.${col} = p.${pcol} WHERE p.${pcol} IS NULL`)).rows[0].c);
+      const orphans = Number((await pool.query<{ c: string }>(`SELECT COUNT(*) AS c FROM ${t} c LEFT JOIN ${pt} p ON c.${col} = p.${pcol} WHERE p.${pcol} IS NULL`)).rows[0]!.c);
       if (orphans > 0) mismatches.push(`${t}.${col} orphans=${orphans}`);
     }
     const sSample = db.prepare("SELECT name, account_status FROM users ORDER BY id LIMIT 10").all();
     const pSample = (await pool.query("SELECT name, account_status FROM users ORDER BY id LIMIT 10")).rows;
     if (JSON.stringify(sSample) !== JSON.stringify(pSample)) mismatches.push("users sample mismatch");
-    return { ok: mismatches.length === 0, mismatches, tableCounts: Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, Number((await pool.query(`SELECT COUNT(*) AS c FROM ${t}`)).rows[0]!.c)]))) };
+    return { ok: mismatches.length === 0, mismatches, tableCounts: Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, Number((await pool.query<{ c: string }>(`SELECT COUNT(*) AS c FROM ${t}`)).rows[0]!.c)]))) };
   } finally {
     db.close();
     await pool.end();

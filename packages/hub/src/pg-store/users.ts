@@ -358,8 +358,8 @@ export function users(pool: Pool): Pick<
 
     /** 登录失败计数 +1，返回新值。 */
     incrementFailedAttempts: async (id: number): Promise<number> => {
-      const r = await txDb(pool).query("UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = $1 RETURNING failed_attempts", [id]);
-      return r.rows.length > 0 ? Number(r.rows[0].failed_attempts) : 0;
+      const r = await txDb(pool).query<{ failed_attempts: string }>("UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = $1 RETURNING failed_attempts", [id]);
+      return r.rows.length > 0 ? Number(r.rows[0]!.failed_attempts) : 0;
     },
 
     /** 触发锁定：设 locked_until 并清失败计数（解锁后重新计数）。 */
