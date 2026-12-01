@@ -273,11 +273,13 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
   const eventsServer = createEventsServer(runtime.events);
 
   server.on("upgrade", async (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://rdsh.local");
+    let pathname = "";
+    let hostId: string | undefined;
     try {
-      const pathname = url.pathname;
+      const url = new URL(req.url ?? "/", "http://rdsh.local");
+      pathname = url.pathname;
       const cookies = parseCookies(req.headers.cookie);
-      const hostId = cookies[HOST_COOKIE];
+      hostId = cookies[HOST_COOKIE];
 
       if (pathname === TUNNEL_PATH) {
         await handleTunnelUpgrade(req, socket, head, runtime, url);
@@ -311,7 +313,14 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
       }
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
-    } catch {
+    } catch (err) {
+      // 意外异常（DB 不可达、wss.handleUpgrade 抛错、E2EE 帧解析失败等）只销毁 socket，
+      // 客户端拿不到原因；这里补一行结构化日志（pathname 不含 query，避免泄露 ?token=）。
+      console.error("[hub] ws upgrade failed:", {
+        pathname,
+        hasHost: hostId !== undefined,
+        error: err instanceof Error ? err.message : err,
+      });
       socket.destroy();
     }
   });
