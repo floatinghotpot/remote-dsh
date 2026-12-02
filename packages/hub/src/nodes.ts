@@ -22,12 +22,20 @@ type BodyResult =
 async function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
   const chunks: Buffer[] = [];
   let size = 0;
+  let tooLarge = false;
   for await (const chunk of req) {
+    if (tooLarge) continue; // 已超限：继续排空剩余 body（不缓冲），让客户端传完再干净读到 413
     const buf = chunk as Buffer;
     size += buf.length;
-    if (size > 4 << 20) return { ok: false, reason: "too_large" }; // 4 MiB 上限（N2 心跳可携带数万 hostId；42 P0）
+    if (size > 4 << 20) {
+      // 4 MiB 上限（N2 心跳可携带数万 hostId；42 P0）。不能在此 return——for-await 提前退出会
+      // destroy 流，Node 22 的 undici 会因「上传中途 socket 被关」挂起 fetch（cancelledByParent）。
+      tooLarge = true;
+      continue;
+    }
     chunks.push(buf);
   }
+  if (tooLarge) return { ok: false, reason: "too_large" };
   try {
     const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     if (typeof parsed !== "object" || parsed === null) return { ok: false, reason: "bad_json" };

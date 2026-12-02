@@ -5453,10 +5453,13 @@ async function handleRevokeShare(req: IncomingMessage, res: ServerResponse, runt
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   let body = "";
+  let tooLarge = false;
   for await (const chunk of req) {
+    if (tooLarge) continue; // 超限：排空剩余 body，避免提前退出 destroy 流导致客户端挂起
     body += chunk;
-    if (body.length > 64 * 1024) return null;
+    if (body.length > 64 * 1024) tooLarge = true;
   }
+  if (tooLarge) return null;
   try {
     const parsed = JSON.parse(body) as unknown;
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
@@ -5469,10 +5472,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 /** 读 JSON body，允许**对象或数组**（批量上报用）；非 object/array（原始类型）返回 null。 */
 async function readJsonBodyAny(req: IncomingMessage): Promise<unknown | null> {
   let body = "";
+  let tooLarge = false;
   for await (const chunk of req) {
+    if (tooLarge) continue; // 超限：排空剩余 body，避免提前退出 destroy 流导致客户端挂起
     body += chunk;
-    if (body.length > 64 * 1024) return null;
+    if (body.length > 64 * 1024) tooLarge = true;
   }
+  if (tooLarge) return null;
   try {
     const parsed = JSON.parse(body) as unknown;
     if (typeof parsed !== "object" || parsed === null) return null;

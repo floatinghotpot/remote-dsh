@@ -224,7 +224,8 @@ export async function handleRpcRoute(
         abort.abort();
         reject(new Error(`rpc handler timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      t.unref();
+      // 兜底定时器必须保持 ref：unref 会让它在事件循环空转时不触发，导致这个 Promise 永久悬空
+      // （node --test 报 cancelledByParent；Node 22 尤甚）。生产环境循环恒活，ref 无副作用。
       dispatch(endpoint, payload, abort.signal).then(
         (value) => {
           clearTimeout(t); // 成功/失败都清掉兜底定时器，避免 30s 悬挂。
