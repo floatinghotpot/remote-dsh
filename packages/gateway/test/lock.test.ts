@@ -232,10 +232,12 @@ test("removeJoinLockIfUnchanged：同内容但换了 inode（ABA）→ 不删", 
   const first = snapshotJoinLock(path);
   assert.ok(first !== null);
 
-  // 删除后以 linkSync 重发「同内容、新 inode」的锁（模拟并发者原子重发布 → ABA）
-  rmSync(path, { force: true });
+  // 删除后以 linkSync 重发「同内容、新 inode」的锁（模拟并发者原子重发布 → ABA）。
+  // 先在删除前写 tmp：此时 path 的 inode 仍被占用，tmp 必得一个不同 inode；若先删 path，
+  // Linux（ext4/overlayfs）可能立刻复用刚释放的 inode，导致"新 inode"其实和旧 inode 相同 → 测试误红。
   const tmp = path + ".tmp";
   writeFileSync(tmp, content);
+  rmSync(path, { force: true });
   linkSync(tmp, path);
   rmSync(tmp, { force: true });
 
