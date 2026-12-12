@@ -22,7 +22,7 @@ const NS = "llm-pi-ai";
 interface LlmKeyResponse {
   key: string;
   baseURL: string;
-  models: Array<{ id: string; displayName: string; contextWindow: number; maxTokens: number; effortLevels: string | null; effortDefault: string | null }>;
+  models: Array<{ id: string; displayName: string; contextWindow: number; maxTokens: number; effortLevels: string | null; effortDefault: string | null; input?: string[] }>;
 }
 
 export interface ProvisionOptions {
@@ -123,6 +123,12 @@ export async function provisionLlm(opts: ProvisionOptions): Promise<void> {
       const efforts: Record<string, string | null> = { off: null };
       for (const level of m.effortLevels.split(",").map((s) => s.trim()).filter((s) => s !== "")) efforts[level] = level;
       model.reasoningEfforts = efforts;
+    }
+    // Only declare modalities DSH accepts, and only a non-empty set: an array it
+    // rejects fails profile validation and would take the whole provider down.
+    if (Array.isArray(m.input)) {
+      const input = m.input.filter((value): value is string => value === "text" || value === "image");
+      if (input.length > 0) model.input = input;
     }
     return model;
   });

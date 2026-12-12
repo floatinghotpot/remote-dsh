@@ -9,7 +9,7 @@ import type {
   UserRow, HostRow, NodeRow, RefreshRow, RefreshRevokeReason, JoinTokenRow, BindSessionRow, HostShareRow,
   AuditEventRow, EmailCodeRow, SmsCodeRow, SubscriptionRow, OrderRow, PaymentRow, CreditLedgerRow,
   CreditHoldRow, CreditHoldStatus, ServiceTokenRow, LlmKeyRow, LlmKeyStatus,
-  LlmModelRow, LlmUpstreamKeyRow, LlmRouterJoinTokenRow, LlmRouterRow, LlmRouterStatus, LlmModelNameSource,
+  LlmModelRow, LlmUpstreamKeyRow, LlmRouterJoinTokenRow, LlmRouterRow, LlmRouterStatus, LlmModelNameSource, LlmModelInputSource,
 } from "../db.ts";
 
 /** 查询句柄：方法内既可能是 Pool（无事务）也可能是 PoolClient（事务内）。 */
@@ -263,6 +263,9 @@ export function mapLlmModel(row: Record<string, unknown>): LlmModelRow {
     maxTokens: Number(row.max_tokens),
     effortLevels: row.effort_levels === null || row.effort_levels === undefined ? null : String(row.effort_levels),
     effortDefault: row.effort_default === null || row.effort_default === undefined ? null : String(row.effort_default),
+    inputModalities: row.input_modalities === null || row.input_modalities === undefined ? null : String(row.input_modalities),
+    inputSource: String(row.input_source ?? "upstream") as LlmModelInputSource,
+    inputSyncedAt: row.input_synced_at === null || row.input_synced_at === undefined ? null : Number(row.input_synced_at),
     nameSource: String(row.name_source) as LlmModelNameSource,
     nameSyncedAt: row.name_synced_at === null || row.name_synced_at === undefined ? null : Number(row.name_synced_at),
     enabled: Number(row.enabled ?? 1) === 1,

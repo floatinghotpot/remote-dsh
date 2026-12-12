@@ -252,8 +252,10 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
   // 在线状态过期清理（惰性读取之外，保证 size/指标不虚高）
   setInterval(() => runtime.presence.sweep(), 60 * 1000).unref();
 
-  // 51：LLM 模型目录上游元数据同步（配置了 llm.upstream 才启用）
-  if (opts.llm?.upstream !== undefined) startLlmModelSync(runtime);
+  // 51：LLM 模型目录上游元数据/能力同步。68 后同步源改为 DB 里的 provider（provider_configs
+  // + llm_upstream_keys + service_pool），不再依赖 hub.json 的 llm.upstream；无 provider/key 时
+  // 内部自会空转跳过，无需门控。
+  startLlmModelSync(runtime);
 
   // 赠点已改为「订阅生命周期事件」驱动（订阅发 / 续订发+结转 / 到期清，见 credits.ts），
   // 不再需要自然月定时结算（R12）。到期降级仍由 sweepBilling 的 60s 定时器负责（见下）。

@@ -9,7 +9,7 @@ import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HubConfig, PlanSpec, WechatLoginConfig, AppleLoginConfig } from "./config.ts";
 import { BILLING_DEFAULTS } from "./config.ts";
-import { RELAY_BYTES_PER_CREDIT, RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, type HubDb, type UserRow, type UsageDayRow, type HostRow, type OrderRow, type SubscriptionRow } from "./db.ts";
+import { RELAY_BYTES_PER_CREDIT, RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, LLM_INPUT_MODALITIES, type HubDb, type UserRow, type UsageDayRow, type HostRow, type OrderRow, type SubscriptionRow, type LlmModelInputSource, type LlmModelRow } from "./db.ts";
 import type { HubAuth } from "./auth.ts";
 import { createLoginLimiter, hashPassword, verifyPassword, ADMIN_TTL_MS, RECENT_TOTP_WINDOW_MS, ACCESS_TTL_MS, REFRESH_TTL_MS } from "./auth.ts";
 import type { TunnelRegistry, TunnelTimings } from "./tunnel.ts";
@@ -883,7 +883,8 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
   };
 
   if (path === "/api/admin/llm/models" && method === "GET") {
-    res.end(JSON.stringify({ models: await store.listLlmModels() }));
+    const models = (await store.listLlmModels()).map(adminModel);
+    res.end(JSON.stringify({ models }));
     return true;
   }
   if (path === "/api/admin/llm/models" && method === "POST") {
@@ -895,15 +896,24 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const upstreamModel = typeof body?.upstreamModel === "string" && body.upstreamModel.trim() !== "" ? body.upstreamModel.trim() : id;
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || displayName === "") { writeError(res, 400, "BAD_REQUEST", "id + displayName required"); return true; }
     const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+    // A created model may declare its capabilities up front; `null` ≡ omit (fresh rows
+    // start as upstream-sourced unknown anyway).
+    let inputFields: { inputModalities?: string | null; inputSource?: LlmModelInputSource } = {};
+    if (body?.input !== undefined && body.input !== null) {
+      const normalized = normalizeInput(body.input);
+      if (!normalized.ok) { writeError(res, 400, "BAD_REQUEST", normalized.message); return true; }
+      inputFields = { inputModalities: normalized.modalities, inputSource: "manual" };
+    }
     try {
       const row = await store.createLlmModel({
         id, displayName, provider, upstreamModel,
         inputPriceMicro: num(body?.inputPriceMicro), outputPriceMicro: num(body?.outputPriceMicro),
         cacheReadPriceMicro: num(body?.cacheReadPriceMicro), cacheWritePriceMicro: num(body?.cacheWritePriceMicro),
         contextWindow: num(body?.contextWindow), maxTokens: num(body?.maxTokens), sortOrder: num(body?.sortOrder),
+        ...inputFields,
       });
       await auditAdmin("llm.model.create", { id: row.id });
-      res.end(JSON.stringify({ model: row }));
+      res.end(JSON.stringify({ model: adminModel(row) }));
     } catch (err) {
       writeAdminError(res, err);
     }
@@ -917,16 +927,29 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const str = (k: string): string | undefined => (typeof body?.[k] === "string" && (body[k] as string).trim() !== "" ? (body[k] as string).trim() : undefined);
     const num = (k: string): number | undefined => (typeof body?.[k] === "number" && Number.isFinite(body[k] as number) ? (body[k] as number) : undefined);
     const bool = (k: string): boolean | undefined => (typeof body?.[k] === "boolean" ? (body[k] as boolean) : undefined);
+    // `input` is authoritative when present: an array is a manual override, `null`
+    // hands the model back to upstream sync, and an omitted field leaves it alone.
+    let inputPatch: { inputModalities?: string | null; inputSource?: LlmModelInputSource; inputSyncedAt?: number | null } = {};
+    if (body?.input !== undefined) {
+      if (body.input === null) {
+        inputPatch = { inputModalities: null, inputSource: "upstream", inputSyncedAt: null };
+      } else {
+        const normalized = normalizeInput(body.input);
+        if (!normalized.ok) { writeError(res, 400, "BAD_REQUEST", normalized.message); return true; }
+        inputPatch = { inputModalities: normalized.modalities, inputSource: "manual" };
+      }
+    }
     const row = await store.updateLlmModel(id, {
       displayName: str("displayName"), provider: str("provider"), upstreamModel: str("upstreamModel"),
       inputPriceMicro: num("inputPriceMicro"), outputPriceMicro: num("outputPriceMicro"),
       cacheReadPriceMicro: num("cacheReadPriceMicro"), cacheWritePriceMicro: num("cacheWritePriceMicro"),
       contextWindow: num("contextWindow"), maxTokens: num("maxTokens"), enabled: bool("enabled"), sortOrder: num("sortOrder"),
       nameSource: typeof body?.nameSource === "string" && (body.nameSource === "upstream" || body.nameSource === "manual") ? body.nameSource : undefined,
+      ...inputPatch,
     });
     if (row === null) { writeError(res, 404, "NOT_FOUND", "model not found"); return true; }
     await auditAdmin("llm.model.update", { id });
-    res.end(JSON.stringify({ model: row }));
+    res.end(JSON.stringify({ model: adminModel(row) }));
     return true;
   }
   if (modelEdit !== null && method === "DELETE") {
@@ -3690,6 +3713,38 @@ function safeJson(raw: string): unknown {
   }
 }
 
+/** Input modalities a model entry may declare. Kept here too: the API is the validation boundary. */
+const INPUT_MODALITIES: ReadonlySet<string> = new Set(LLM_INPUT_MODALITIES);
+
+/** Validate the admin `input` field and normalize it to the stored CSV. */
+function normalizeInput(value: unknown): { ok: true; modalities: string } | { ok: false; message: string } {
+  if (!Array.isArray(value)) return { ok: false, message: "input must be null or an array of modalities" };
+  const cleaned: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !INPUT_MODALITIES.has(item)) {
+      return { ok: false, message: 'input may only contain "text" and "image"' };
+    }
+    if (!cleaned.includes(item)) cleaned.push(item);
+  }
+  return { ok: true, modalities: cleaned.join(",") };
+}
+
+/** Admin projection: the wire carries `input` (a modalities array), never the stored CSV. */
+function adminModel(model: LlmModelRow): Omit<LlmModelRow, "inputModalities"> & { input: string[] | null } {
+  const { inputModalities, ...rest } = model;
+  return { ...rest, input: declaredInput(inputModalities) };
+}
+
+/**
+ * The stored CSV as a modality array, or `null` when the catalog has no
+ * declaration (unknown). The stored form distinguishes `""` — a declaration that
+ * the model takes none of the known modalities — from unknown; callers that put
+ * this on the wire treat an empty result as "say nothing" (see handleHostLlmKey).
+ */
+function declaredInput(modalities: string | null): string[] | null {
+  return modalities === null ? null : modalities.split(",").filter((modality) => modality !== "");
+}
+
 async function handleHostLlmKey(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
   const body = await readJsonBody(req);
   if (body === null || typeof body.token !== "string" || body.token.length < 16) {
@@ -3722,14 +3777,20 @@ async function handleHostLlmKey(req: IncomingMessage, res: ServerResponse, runti
   // baseURL 取活跃 LLM Router 上报的地址（同类型多条时取最新；就近/负载均衡分配见 53）。
   const active = await runtime.store.getActiveRouter("llm");
   const baseURL = active?.publicBaseUrl ?? "";
-  const models = (await runtime.store.listLlmModels({ enabledOnly: true })).map((m) => ({
-    id: m.id,
-    displayName: m.displayName,
-    contextWindow: m.contextWindow,
-    maxTokens: m.maxTokens,
-    effortLevels: m.effortLevels,
-    effortDefault: m.effortDefault,
-  }));
+  const models = (await runtime.store.listLlmModels({ enabledOnly: true })).map((m) => {
+    const input = declaredInput(m.inputModalities);
+    return {
+      id: m.id,
+      displayName: m.displayName,
+      contextWindow: m.contextWindow,
+      maxTokens: m.maxTokens,
+      effortLevels: m.effortLevels,
+      effortDefault: m.effortDefault,
+      // Unknown and "declares none of the known modalities" both stay off the wire:
+      // writing an empty array would make DSH treat it as an explicit negative.
+      ...input === null || input.length === 0 ? {} : { input },
+    };
+  });
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ key: token, baseURL, models }));
 }
