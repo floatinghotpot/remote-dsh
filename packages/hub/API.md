@@ -670,18 +670,18 @@ key 条目字段：`{ id, name, hostId, tokenHead4, tokenTail4, status, spentMic
 请求：单个事件对象，或事件对象数组（批量）：
 
 ```json
-{ "event": "app_open | purchase_start", "deviceId": "<匿名设备ID>", "ts": 1750000000000, "props": { "kind": "subscription" }, "eventId": "<客户端 UUID>" }
+{ "event": "app_open", "deviceId": "<匿名设备ID>", "ts": 1750000000000, "props": { "entry": "launch" }, "eventId": "<客户端 UUID>" }
 ```
 
-- `event`：仅允许 `app_open` / `purchase_start`，其余忽略；
+- `event`：任意**非空字符串**（开放 schema；当前客户端使用 `app_open` / `purchase_start` / `purchase_complete` / `purchase_fail` / `purchase_cancel` / `purchase_pending` / `app_review_triggered`）。未知事件名**照收并记 warning**，不丢弃——加新事件无需改本端点；
 - `deviceId` / `eventId` **必填**；`ts` 为 epoch ms；
+- `purchase_*`：`props.kind` **必填非空字符串**，当前取值 `subscription`（订阅）或 `credit`（点数充值），**可扩展**，未知值照收并记 warning；
 - `app_open`：`props.entry` 可选（`launch` / `resume` 等入口来源）；
-- `purchase_start`：`props.kind` **必填**，取值 `subscription`（订阅尝试）或 `credit`（点数充值尝试），二者分别进入付费漏斗不同口径；
 - **幂等语义**：`eventId` 全局唯一；重试同 `eventId` **只记一次**（明细表 `ON CONFLICT(event_id) DO NOTHING`，日聚合仅当明细真正插入才累加——不重复计数）；
 - **日聚合副作用**：成功写入时同时累进 `analytics_daily`（按 `day/user_id/event` 计数），供管理面产品分析读侧使用（读 O(聚合行) 而非 O(明细)）；明细与聚合**同一事务**；
 - **日界**：`ts` 按 **Asia/Shanghai（UTC+8）** 切日，与计费账期 R13 一致。
 
-响应：`200 { "ok": true, "count": <真正插入数>, "skipped": <跳过非法事件数> }`；`401 UNAUTHORIZED`（未登录）。
+响应：`200 { "ok": true, "count": <真正插入数>, "skipped": <跳过结构非法事件数> }`；`401 UNAUTHORIZED`（未登录）。`skipped` 仅统计结构缺项（空 `event`/`deviceId`/`eventId`、`purchase_*` 缺 `kind`）；未知事件名/`kind` 不算 `skipped`。
 
 ### GET /api/admin/analytics —— 管理面产品分析快照（管理面认证）
 

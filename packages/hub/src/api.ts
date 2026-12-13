@@ -1699,7 +1699,18 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
       return true;
     }
     const list = Array.isArray(body) ? body : [body];
-    const allowed = new Set(["app_open", "purchase_start"]);
+    // Open schema: any non-empty event name is accepted. The allowlist is gone —
+    // this is an analytics ingestion endpoint, and rejecting unknown event names
+    // would turn every new feature into a backend deploy. Anti-abuse lives in
+    // token auth + event_id idempotency (+ rate limiting), not here.
+    const knownEvents = new Set([
+      "app_open", "purchase_start", "purchase_complete", "purchase_fail",
+      "purchase_cancel", "purchase_pending", "app_review_triggered",
+    ]);
+    const knownKinds = new Set(["subscription", "credit"]);
+    // Warn once per unknown name/kind within a request (avoid log flooding from a buggy client).
+    const warnedEvents = new Set<string>();
+    const warnedKinds = new Set<string>();
     let count = 0;
     let skipped = 0;
     for (const e of list as Array<Record<string, unknown>>) {
@@ -1709,11 +1720,22 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
       const ts = typeof tsRaw === "number" && tsRaw > 0 && tsRaw <= Date.now() + 24 * 3600_000 ? tsRaw : Date.now();
       const eventId = typeof e?.eventId === "string" ? e.eventId : "";
       const props = (typeof e?.props === "object" && e.props !== null ? e.props : {}) as Record<string, unknown>;
-      // purchase_start 必须带合法 kind（订阅/点数充值）；非法事件一律跳过并计入 skipped（不静默）。
-      const kindOk = event !== "purchase_start" || props.kind === "subscription" || props.kind === "credit";
-      if (!allowed.has(event) || deviceId === "" || eventId === "" || !kindOk) {
+      // purchase_* events must carry a non-empty `kind` so the funnel can be grouped.
+      const isPurchase = event.startsWith("purchase_");
+      const kind = typeof props.kind === "string" ? props.kind : "";
+      const kindOk = !isPurchase || kind !== "";
+      if (event === "" || deviceId === "" || eventId === "" || !kindOk) {
         skipped += 1;
         continue;
+      }
+      // Unknown event/kind is still recorded; warn only (observability, not a gate).
+      if (!knownEvents.has(event) && !warnedEvents.has(event)) {
+        console.warn(`[analytics] unknown event name: ${event}`);
+        warnedEvents.add(event);
+      }
+      if (isPurchase && !knownKinds.has(kind) && !warnedKinds.has(kind)) {
+        console.warn(`[analytics] unknown kind for ${event}: ${kind}`);
+        warnedKinds.add(kind);
       }
       const inserted = await runtime.store.recordAnalyticsEvent({ event, userId: auth.userId, deviceId, ts, props, eventId });
       if (inserted) count += 1;
