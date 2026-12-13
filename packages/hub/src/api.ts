@@ -4565,8 +4565,12 @@ export function addMonths(ts: number, months: number): number {
 /** 激活订阅：建订阅行 + plan_status=subscribed + 到期时间；并发放首月赠点（R12）。
  * 到期顺延：已有有效订阅时从「当前到期时间」起算，避免重复购买同档被重置（review P2-2）。 */
 async function activateSubscription(runtime: HubRuntime, userId: number, plan: PlanSpec): Promise<void> {
-  const now = Date.now();
   const user = await runtime.store.getUserById(userId);
+  // 专属账号（internal）完全免计费：不建订阅行、不发赠点、不改 plan。
+  if (user?.planStatus === "internal") {
+    return;
+  }
+  const now = Date.now();
   const base = Math.max(now, user?.planExpiresAt ?? 0);
   const expiresAt = addMonths(base, plan.intervalMonths);
   const sub = await runtime.store.createSubscription(userId, plan.id, now, expiresAt);
@@ -4802,9 +4806,10 @@ async function handleUnicpayStoreVerify(req: IncomingMessage, res: ServerRespons
         });
         // applied 以「生效结果」为准：r.ok 只排除 unknown_plan，revoked 终态 no-op 也返回 ok:true，
         // 若拿 r.ok 当 applied 会把「退款后被迟到的 verify」误记成已授予。status 记录生效值（r.status），非传入值。
-        const applied = r.ok && r.status === "active";
+        const applied = r.ok && r.status === "active" && r.exempt !== true;
+        const reason = !r.ok ? r.reason : r.exempt ? "internal_exempt" : applied ? undefined : "stale_revoked";
         await runtime.store.recordAudit(auth.userId, "billing.unicpay.store_verify_subscription",
-          { goodsId, store, storeTransactionId, subscriptionId: sub.id, status: r.ok ? r.status : undefined, expiresAt: sub.expiresAtMs, applied, reason: !r.ok ? r.reason : (applied ? undefined : "stale_revoked") }, clientIp(req, runtime));
+          { goodsId, store, storeTransactionId, subscriptionId: sub.id, status: r.ok ? r.status : undefined, expiresAt: sub.expiresAtMs, applied, reason }, clientIp(req, runtime));
         if (!r.ok) purchaseForClient = ""; // unknown plan ⇒ fail-closed：回 null 让 SDK 保留收据重试
       }
     }
@@ -4889,7 +4894,7 @@ async function deliverUnicpayPaidOrder(
  * 注意：本函数只落订阅行 + setPlan，**不写 audit**——调用方各自写，审计事件名不同。
  */
 type SubscriptionLifecycleResult =
-  | { ok: true; planId: string; status: string; channel: string }
+  | { ok: true; planId: string; status: string; channel: string; exempt?: boolean }
   | { ok: false; reason: "unknown_plan" };
 
 async function applySubscriptionLifecycle(
@@ -4908,6 +4913,11 @@ async function applySubscriptionLifecycle(
   const plan = (runtime.config.billing?.plans ?? []).find((p) => p.id === facts.goodsId);
   if (plan === undefined) {
     return { ok: false, reason: "unknown_plan" };
+  }
+  // 专属账号（internal）完全免计费：不落订阅行、不发赠点、不改 plan（仍回 ok，购买流程不报错）。
+  const owner = await runtime.store.getUserById(facts.userId);
+  if (owner?.planStatus === "internal") {
+    return { ok: true, planId: plan.id, status: facts.status, channel: facts.channel, exempt: true };
   }
   const now = Date.now();
   // 幂等必须靠 DB 唯一约束 + 同事务读写：读、建/更、赠点、setPlan 全在一条事务内。
@@ -5395,6 +5405,10 @@ export async function sweepBilling(runtime: HubRuntime, now = Date.now()): Promi
   };
   for (const user of await runtime.store.listUsersDueForBilling(now)) {
     if (handled >= MAX_PER_PASS) break;
+    // 专属账号免计费：不降级（防御性；正常 internal 无到期时间，不应出现在 due 列表）。
+    if (user.planStatus === "internal") {
+      continue;
+    }
     // E1：plan-null 账号被手工设了到期（billing 路径总带 planStatus，不会走到这）→ 到期硬降 free
     if (user.planStatus === null) {
       handled++;

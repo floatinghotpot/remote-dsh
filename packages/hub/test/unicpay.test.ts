@@ -496,6 +496,22 @@ test("R4: subscription.expired → grace（不再写 null/internal）", async ()
   assert.notEqual(after.planStatus, "internal");
 });
 
+test("internal（专属账号）完全免计费：不落订阅行、不改写 plan", async () => {
+  const user = db.createUser("wh-internal", await hashPassword("pw123456"));
+  db.setPlan(user.id, "internal", null);
+  const uid = String(user.id);
+
+  // 续订（active）：不落订阅行、不覆盖 internal
+  await postWebhook(subEvent({ eventType: "subscription.renewed", userId: uid, subscriptionId: "sub-int-1", status: "active", expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString() }));
+  assert.equal(db.getUserById(user.id)!.planStatus, "internal");
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-int-1"), null);
+
+  // 到期（expired）：同样无副作用
+  await postWebhook(subEvent({ eventType: "subscription.expired", userId: uid, subscriptionId: "sub-int-1", status: "expired", expiresAt: new Date(Date.now() - 86_400_000).toISOString() }));
+  assert.equal(db.getUserById(user.id)!.planStatus, "internal");
+  assert.equal(db.getSubscriptionBySubscriptionId("sub-int-1"), null);
+});
+
 test("R12: subscription.renewed（新订阅）→ 发首月赠点入 bonus_current", async () => {
   const user = db.createUser("wh-bonus-start", await hashPassword("pw123456"));
   const uid = String(user.id);

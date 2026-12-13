@@ -122,3 +122,20 @@ test("listUsersDueForBilling 与 listUsers 过滤结果等价", async () => {
 
   assert.deepEqual(actual, expected);
 });
+
+test("internal（专属账号）不参与降级", async () => {
+  const db = new HubDb(":memory:");
+  const store = createSqliteStore(db);
+  const now = Date.now();
+
+  // internal 账号即使被误设了到期时间（异常态），sweepBilling 也不降级它。
+  const internal = db.createUser("internal", "hash");
+  db.setPlan(internal.id, "internal", now - 1);
+  const subscribed = db.createUser("subscribed", "hash");
+  db.setPlan(subscribed.id, "subscribed", now - 1);
+
+  await sweepBilling(makeRuntime(db, store), now);
+
+  assert.equal(db.getUserById(internal.id)?.planStatus, "internal");
+  assert.equal(db.getUserById(subscribed.id)?.planStatus, "grace");
+});
