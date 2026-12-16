@@ -7,6 +7,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [rdsh-hub 0.22.0 · rdsh-hub-cli 0.22.0 · rdsh-portal 0.5.0] - 2026-12-16
+
+### Added
+
+- **Relay node region allocation** (hub, portal): relay nodes carry a placement region (`cn` / `apac` / `eu` / `us`, unset defaults to `cn`) set by ops and required when enabling a node. Hosts infer their region from the gateway egress IP via a MaxMind GeoLite2 country mmdb (`maxmind`; configured by `relayAllocation.geoip.dbFile`, with `defaultRegion` / `fallbackRegions`). On tunnel handshake the hub assigns a same-region relay node (sticky assignments require a region match), never moves a `cn` host to another region, and falls back per `fallbackRegions` (default `["cn"]`) or to the built-in relay. Adds `POST /api/admin/nodes/{id}/region`, `POST /api/admin/hosts/{id}/region`, `POST /api/admin/hosts/{id}/reassign` (and batch `POST /api/admin/hosts/reassign`), `POST /api/admin/geoip/reload`, region columns/filters in the admin UI, and `relayAllocation` metrics in `/api/admin/health`. Adds migration `0042_host_region.sql`; N5 sends per-host `migrateTo` by region; hub instances are no longer filtered by node region.
+- **Third-party data notice** (repository): `NOTICE` now includes the MaxMind GeoLite2 attribution (CC BY-SA 4.0).
+
 ## [rdsh-hub 0.21.1 · rdsh-hub-cli 0.21.1] - 2026-12-01
 
 ### Fixed

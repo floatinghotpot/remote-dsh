@@ -7,6 +7,13 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [rdsh-hub 0.22.0 · rdsh-hub-cli 0.22.0 · rdsh-portal 0.5.0] - 2026-12-16
+
+### 新增
+
+- **中继节点按放置区域分配**（hub、portal）：中继节点带放置区域（`cn` / `apac` / `eu` / `us`，未设置默认 `cn`），由运维在后台设置，启用节点时必选。主机区域按网关出口 IP 推断（MaxMind GeoLite2 country mmdb，经 `maxmind` 读取；`relayAllocation.geoip.dbFile` 配置，含 `defaultRegion` / `fallbackRegions`）。隧道握手时按主机区域分配同区节点（sticky 需区域匹配），`cn` 主机永不跨区，境外主机可按 `fallbackRegions`（默认 `["cn"]`）或内置 relay 兜底。后台新增 `POST /api/admin/nodes/{id}/region`、`POST /api/admin/hosts/{id}/region`、`POST /api/admin/hosts/{id}/reassign`（及批量 `POST /api/admin/hosts/reassign`）、`POST /api/admin/geoip/reload`；管理端新增区域列与筛选；`/api/admin/health` 增加 `relayAllocation` 指标。新增迁移 `0042_host_region.sql`；N5 改为逐主机按区域下发 `migrateTo`；hub 实例不再按节点区域过滤。
+- **第三方数据声明**（仓库）：`NOTICE` 补充 MaxMind GeoLite2 署名（CC BY-SA 4.0）。
+
 ## [rdsh-hub 0.21.1 · rdsh-hub-cli 0.21.1] - 2026-12-01
 
 ### 修复
