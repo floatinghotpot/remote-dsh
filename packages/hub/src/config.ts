@@ -28,7 +28,7 @@ export interface RelayAllocationConfig {
   defaultRegion: Region;
   /** Target regions allowed for cross-region fallback when no same-region node exists (cn hosts never cross region). */
   fallbackRegions: Region[];
-  /** ip-location-db user-country combined mmdb (single IPv4 + IPv6 file); default → no IP inference (always default region). */
+  /** GeoIP country mmdb (single IPv4 + IPv6 file); default → no IP inference (always default region). */
   geoip?: { dbFile: string };
 }
 

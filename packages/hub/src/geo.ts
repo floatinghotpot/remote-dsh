@@ -1,8 +1,8 @@
 /**
- * geo.ts — IP → country code (ip-location-db user-country mmdb, 74-relay-region-allocation, R2).
+ * geo.ts — IP → country code (country mmdb, 74-relay-region-allocation, R2).
  *
  * Only returns the country code (ISO 3166-1 alpha-2); country → region mapping lives in regions.ts.
- * Uses the combined `user-country.mmdb` (single file covering IPv4 + IPv6) with one reader.
+ * Reads a standard GeoIP2 country mmdb (single file covering IPv4 + IPv6) with one reader.
  * A missing/failed load yields null (degraded to default region by the caller, with a warning).
  * `reload()` swaps only when the new file loads successfully; otherwise it keeps the old reader.
  */
@@ -21,7 +21,7 @@ export interface GeoLookup {
 }
 
 export interface GeoFiles {
-  /** ip-location-db combined mmdb (single file with IPv4 + IPv6). */
+  /** Country mmdb (single file covering IPv4 + IPv6). */
   dbFile: string;
 }
 
