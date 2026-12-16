@@ -25,6 +25,10 @@ export function hosts(
   | "removeHost"
   | "revokeHostRecord"
   | "setHostNode"
+  | "setHostRegion"
+  | "setHostRegionManual"
+  | "requestHostMigrate"
+  | "clearHostMigrate"
   | "setHostOnline"
   | "listHostsByNode"
   | "shareHost"
@@ -161,9 +165,35 @@ export function hosts(
       return (r.rowCount ?? 0) > 0;
     },
 
-    /** R5/R40：主机 → 节点 映射（动态分配 / 迁移）。 */
+    /** R5/R40 + 74: host → node mapping (dynamic assignment / migration); assignment clears the pending marker. */
     async setHostNode(hostId: string, nodeId: string | null): Promise<void> {
-      await txDb(pool).query("UPDATE hosts SET node_id = $1 WHERE id = $2", [nodeId, hostId]);
+      await txDb(pool).query("UPDATE hosts SET node_id = $1, pending_migrate_at = NULL WHERE id = $2", [nodeId, hostId]);
+    },
+
+    /** 74: set host region (auto-inferred); a manual override is not overwritten. */
+    async setHostRegion(id: string, region: string, source: string, now = Date.now()): Promise<boolean> {
+      const r = await q(txDb(pool), "UPDATE hosts SET region = $1, region_source = $2, region_updated_at = $3 WHERE id = $4 AND (region_source IS NULL OR region_source <> 'manual')", [region, source, now, id]);
+      return (r.rowCount ?? 0) > 0;
+    },
+
+    /** 74: admin override of host region; region=null clears the override. */
+    async setHostRegionManual(id: string, region: string | null, now = Date.now()): Promise<boolean> {
+      const r = region === null
+        ? await q(txDb(pool), "UPDATE hosts SET region = '', region_source = '', region_updated_at = $1 WHERE id = $2", [now, id])
+        : await q(txDb(pool), "UPDATE hosts SET region = $1, region_source = 'manual', region_updated_at = $2 WHERE id = $3", [region, now, id]);
+      return (r.rowCount ?? 0) > 0;
+    },
+
+    /** 74: mark host for migration (idempotent). */
+    async requestHostMigrate(id: string, now = Date.now()): Promise<boolean> {
+      const r = await q(txDb(pool), "UPDATE hosts SET pending_migrate_at = COALESCE(pending_migrate_at, $1) WHERE id = $2", [now, id]);
+      return (r.rowCount ?? 0) > 0;
+    },
+
+    /** 74: clear the pending-migration marker. */
+    async clearHostMigrate(id: string): Promise<boolean> {
+      const r = await q(txDb(pool), "UPDATE hosts SET pending_migrate_at = NULL WHERE id = $1", [id]);
+      return (r.rowCount ?? 0) > 0;
     },
 
     /** 节点路由的主机在线状态（N4 上报）。 */

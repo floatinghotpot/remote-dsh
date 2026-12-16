@@ -233,6 +233,7 @@ export async function serveHub(opts: HubServeOptions): Promise<void> {
     hostCookieDomain: config.hostCookieDomain,
     defaultRelayUrl: config.defaultRelayUrl,
     relay: config.relay,
+    relayAllocation: config.relayAllocation,
     hostCookieSigner,
     llm: config.llm,
   });

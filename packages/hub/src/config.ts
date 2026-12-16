@@ -14,11 +14,22 @@ import type { CreditProduct } from "./credits.ts";
 import { readFileSync } from "node:fs";
 import type { UnicPayConfig } from "./billing/unicpay.ts";
 import type { AliyunCaptchaConfig } from "./captcha/aliyun.ts";
+import { isRegion, type Region } from "./regions.ts";
 
 export interface CaptchaConfig {
   provider: "arithmetic" | "none" | "aliyun";
   /** provider=aliyun 时的验签配置（场景 ID 等） */
   aliyun?: AliyunCaptchaConfig;
+}
+
+/** 74-relay-region-allocation: relay allocation config (defaults: defaultRegion=cn / fallbackRegions=["cn"]). */
+export interface RelayAllocationConfig {
+  /** Default region when the host region is unknown or inference fails. */
+  defaultRegion: Region;
+  /** Target regions allowed for cross-region fallback when no same-region node exists (cn hosts never cross region). */
+  fallbackRegions: Region[];
+  /** ip-location-db user-country combined mmdb (single IPv4 + IPv6 file); default → no IP inference (always default region). */
+  geoip?: { dbFile: string };
 }
 
 export interface SecurityConfig {
@@ -287,6 +298,8 @@ export interface HubConfig {
   defaultRelayUrl?: string;
   /** 内置 relay（hub 自己终结隧道）开关；多实例（双活）时必须关掉（71 B5）。缺省 → true */
   relay?: { builtin?: boolean };
+  /** 74: relay allocation config (host region inference + fallback strategy); defaults defaultRegion=cn / fallbackRegions=["cn"]. */
+  relayAllocation?: RelayAllocationConfig;
   /** 71 B6：本实例对 relay 可达的独立 URL（必须 https）；缺省 → 不注册实例列表、不参与广播（单实例） */
   instanceUrl?: string;
   /** 71 B6：实例所属 region（对应 hub_instances.region；缺省 "cn"） */
@@ -417,6 +430,33 @@ export function normalizeHubConfig(raw: unknown, source = "config"): HubConfig {
     }
     if (Object.keys(relayOut).length > 0) out.relay = relayOut;
   }
+  const outRa: RelayAllocationConfig = { defaultRegion: "cn", fallbackRegions: ["cn"] };
+  if (cfg.relayAllocation !== undefined) {
+    if (typeof cfg.relayAllocation !== "object" || cfg.relayAllocation === null) {
+      throw new Error(`${source}: "relayAllocation" must be an object`);
+    }
+    const ra = cfg.relayAllocation as Record<string, unknown>;
+    if (ra.defaultRegion !== undefined) {
+      if (!isRegion(ra.defaultRegion)) throw new Error(`${source}: invalid "relayAllocation.defaultRegion" ${JSON.stringify(ra.defaultRegion)}`);
+      outRa.defaultRegion = ra.defaultRegion;
+    }
+    if (ra.fallbackRegions !== undefined) {
+      if (!Array.isArray(ra.fallbackRegions) || !ra.fallbackRegions.every((r) => isRegion(r))) {
+        throw new Error(`${source}: "relayAllocation.fallbackRegions" must be an array of regions`);
+      }
+      // dedupe while preserving order
+      outRa.fallbackRegions = [...new Set(ra.fallbackRegions as Region[])];
+    }
+    if (ra.geoip !== undefined) {
+      if (typeof ra.geoip !== "object" || ra.geoip === null) throw new Error(`${source}: "relayAllocation.geoip" must be an object`);
+      const g = ra.geoip as Record<string, unknown>;
+      if (typeof g.dbFile !== "string" || g.dbFile === "") {
+        throw new Error(`${source}: "relayAllocation.geoip.dbFile" must be a non-empty string`);
+      }
+      outRa.geoip = { dbFile: g.dbFile };
+    }
+  }
+  out.relayAllocation = outRa;
   if (cfg.instanceUrl !== undefined) {
     if (typeof cfg.instanceUrl !== "string" || cfg.instanceUrl === "") throw new Error(`${source}: "instanceUrl" must be a non-empty string`);
     let parsed: URL;

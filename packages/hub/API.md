@@ -283,9 +283,18 @@ JSAPI 支付需用户 openid（公众号 OAuth2）。门户在微信内浏览器
 - `trialDays` 与 `expiresAtMs` 二选一（同给 → 400）；都不给 → **永久无限**（`plan=internal`、无到期，专属账号）。
 - 带试用时写 `plan=trial` + 到期时间（**不再写 `null`+到期**）；`expiresAtMs` 为遗留字段，等价"试用到该时刻"。
 
-### GET /api/admin/hosts?q=&limit=&offset=
-分页 + 模糊搜索（主机名/归属用户名，JOIN users）。响应 `{ "hosts": [{ ...HostRow（不含 deviceId）, ownerName, online }], "total" }`。
+### GET /api/admin/hosts?q=&limit=&offset=&online=&region=
+分页 + 模糊搜索（主机名/归属用户名，JOIN users）。响应 `{ "hosts": [{ ...HostRow（不含 deviceId）, ownerName, online, nodeName, nodeAdvertiseUrl }], "total" }`。
 > `deviceId` 是内部匹配键，**不出现在任何读接口**（含管理面）。
+> 74：`HostRow` 新增 `region` / `regionSource` / `regionUpdatedAt` / `pendingMigrateAt`；`region` 过滤按主机区域（未推断按 defaultRegion）筛选。
+
+### POST /api/admin/hosts/{id}/region —— 手动覆盖主机区域（`operator`；需 `reason`）
+`{ "region": "cn"|"apac"|"eu"|"us"|null }`：给值 → 设 `region_source=manual`（不再被 IP 推断改写）；
+`null` → 清除覆盖（`region_source=''`，下次握手重新推断）。响应 `{ "ok": true }`。审计 `host.region.override`。
+
+### POST /api/admin/hosts/{id}/reassign；POST /api/admin/hosts/reassign —— 请求重新分配主机（`operator`；需 `reason`）
+- 单台：`{ "reason" }`；批量：`{ "hostIds": string[], "reason" }` → `{ "ok": true, "queued": number }`。
+- 写 `pending_migrate_at`，下一轮 N5 心跳/同步下发 `migrateTo`（目标按主机区域逐台选）；迁移为**等空闲**（relay 在活跃流归零后发 REDIRECT，不打断会话）；重复触发幂等。审计 `host.reassign`。
 
 ### POST /api/admin/hosts/{id}/revoke —— 吊销主机（需 `reason`，`operator` 及以上）
 
@@ -305,13 +314,16 @@ JSAPI 支付需用户 openid（公众号 OAuth2）。门户在微信内浏览器
 
 ### POST /api/admin/credit —— 手动补单入账（`admin` only）：`{ userId, planId, amountCny, expiresAtMs }` + `reason`。`planId` 必须在 `billing.plans`；重复补单会停用旧有效订阅（单有效订阅）。
 
-### GET /api/admin/health —— `{ uptimeSeconds, tunnelCount, onlineHosts, dbSize, version, lastBackupAt, events: { subscriptions }, userCache: { size }, usage: { flushRows, flushMs, dirty }, n2: { lastBodyBytes }, relay: { nodes, connections } }`（后 5 项为 70 U6 容量指标分项）
+### GET /api/admin/health —— `{ uptimeSeconds, tunnelCount, onlineHosts, dbSize, version, lastBackupAt, events: { subscriptions }, userCache: { size }, usage: { flushRows, flushMs, dirty }, n2: { lastBodyBytes }, relay: { nodes, connections }, relayAllocation: { defaultRegion, fallbackRegions, fallback, unknown, assignment: [{ hostRegion, nodeRegion, count }] } }`（后 5 项为 70 U6 容量指标分项；`relayAllocation` 为 74 的区域分配观测）
 
 ### GET /api/admin/cluster —— 集群实例列表（71 U5）：`{ "instances": [{ url, region, version, lastSeenAt }], "relayBuiltin": boolean }`
 `instances` 来自 `hub_instances`（每实例 30s 自注册；只返回 90s 内有心跳的活跃实例）。`relayBuiltin` 是当前进程生效的 `relay.builtin`。
 
 ### POST /api/admin/cluster/relay-builtin —— `{ builtin: boolean }`，写 `hub.json` 的 `relay.builtin`（原子写 + JSON 校验）
 返回 `{ ok, builtin, restartRequired: true }`；配置仅在启动时读取，**需重启 hub 生效**。多实例（双活）必须 `builtin=false`，否则 hub 继续持有内置隧道。
+
+### POST /api/admin/geoip/reload —— 热加载 GeoIP 库（`operator` 及以上）
+响应 `{ "ok": true }`；未配置 `relayAllocation.geoip` → 400 `BAD_REQUEST`。部署侧下载新 `.mmdb` 并原子替换后调用此端点触发 `reload()`（不重启 Hub）；审计 `geoip.reload`。
 
 ### GET /api/admin/config —— 脱敏后的运行时配置。
 
@@ -322,12 +334,13 @@ JSAPI 支付需用户 openid（公众号 OAuth2）。门户在微信内浏览器
 管理面认证（`admin`/`operator`）。
 
 - `GET` → `{ "nodes": [...], "total": number }`
-- `POST` `{ "name", "advertiseUrl" }` → 节点对象；缺字段 400 `BAD_REQUEST`。
+- `POST` `{ "name", "advertiseUrl", "region" }` → 节点对象；缺字段 400 `BAD_REQUEST`。74：`region` 必填（`cn|apac|eu|us`），且 `advertiseUrl` 的 host 必须落在 host-cookie 根域下，否则 400。
 
 ### GET /api/admin/nodes/{id}；POST /api/admin/nodes/{id}/{action}
 
 - `GET {id}` → `{ "node": { ..., "hostCount", "bandwidth" }, "hosts": [...] }`；不存在 404 `NOT_FOUND`。
-- `POST {id}/{action}`，`action ∈ rename | revoke | toggle | enable | disable`（`rename` 需 `{ "name" }`；其余带 `reason`）→ `{ "ok": true }`。
+- `POST {id}/{action}`，`action ∈ rename | revoke | toggle | enable | disable`（`rename` 需 `{ "name" }`；其余带 `reason`；`enable` 可带 `{ "region" }` 一并设置区域）→ `{ "ok": true }`。
+- 74：`POST /api/admin/nodes/{id}/region` —— `{ "region", "reason" }` 设置放置区域；审计 `node.region.set`。启用未设置区域的节点会被拒绝（400）。
 
 ### GET /api/admin/join-tokens；POST /api/admin/join-tokens —— 节点接入码
 

@@ -1,0 +1,59 @@
+{
+  "protocol": "rdsh-node",
+  "version": 1,
+  "description": "74-relay-region-allocation: N5 migrateTo expectations. A host on a node gets migrateTo when the node is draining, or when the host has a pending reassignment AND the node region does not match the host region. The target is chosen per host: same region first; cn hosts never cross-region; other hosts may fall back to the configured fallbackRegions. Relay behaviour is unchanged (it sends REDIRECT only when active streams reach zero).",
+  "cases": [
+    {
+      "name": "draining-moves-host-to-same-region",
+      "node": { "id": "n-cn", "region": "cn", "draining": true },
+      "host": { "hostId": "h1", "region": "cn", "pendingMigrate": false },
+      "onlineNodes": [
+        { "id": "n-cn", "region": "cn", "status": "draining" },
+        { "id": "n-cn2", "region": "cn", "status": "online" }
+      ],
+      "fallbackRegions": ["cn"],
+      "expect": { "migrateTarget": "n-cn2", "clearPending": false }
+    },
+    {
+      "name": "pending-reassign-region-mismatch",
+      "node": { "id": "n-cn", "region": "cn", "draining": false },
+      "host": { "hostId": "h1", "region": "us", "pendingMigrate": true },
+      "onlineNodes": [
+        { "id": "n-cn", "region": "cn", "status": "online" },
+        { "id": "n-us", "region": "us", "status": "online" }
+      ],
+      "fallbackRegions": ["cn"],
+      "expect": { "migrateTarget": "n-us", "clearPending": false }
+    },
+    {
+      "name": "pending-but-region-already-matches",
+      "node": { "id": "n-cn", "region": "cn", "draining": false },
+      "host": { "hostId": "h1", "region": "cn", "pendingMigrate": true },
+      "onlineNodes": [
+        { "id": "n-cn", "region": "cn", "status": "online" },
+        { "id": "n-cn2", "region": "cn", "status": "online" }
+      ],
+      "fallbackRegions": ["cn"],
+      "expect": { "migrateTarget": null, "clearPending": true }
+    },
+    {
+      "name": "cn-host-never-crosses-region",
+      "node": { "id": "n-cn", "region": "cn", "draining": true },
+      "host": { "hostId": "h1", "region": "cn", "pendingMigrate": false },
+      "onlineNodes": [{ "id": "n-us", "region": "us", "status": "online" }],
+      "fallbackRegions": ["cn"],
+      "expect": { "migrateTarget": null, "clearPending": false }
+    },
+    {
+      "name": "non-cn-host-may-fallback",
+      "node": { "id": "n-cn", "region": "cn", "draining": true },
+      "host": { "hostId": "h1", "region": "apac", "pendingMigrate": false },
+      "onlineNodes": [
+        { "id": "n-cn", "region": "cn", "status": "draining" },
+        { "id": "n-cn2", "region": "cn", "status": "online" }
+      ],
+      "fallbackRegions": ["cn"],
+      "expect": { "migrateTarget": "n-cn2", "clearPending": false }
+    }
+  ]
+}

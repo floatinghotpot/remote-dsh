@@ -92,6 +92,14 @@ export interface HostRow {
   deviceId: string | null;
   /** 谁吊销的：`user`（解绑/用户删除，可被重绑复活）/ `admin`（管理员吊销，不可复活）；老数据为 null。 */
   revokedBy: string | null;
+  /** 74: host placement region (cn/apac/eu/us; '' = not yet inferred); inferred from egress IP or overridden in admin. */
+  region: string;
+  /** 74: region source: '' / ip / default / manual. */
+  regionSource: string;
+  /** 74: last region write time (ms epoch). */
+  regionUpdatedAt: number | null;
+  /** 74: pending-migration marker (set by admin reassign; cleared by setHostNode once N5 migrateTo is consumed). */
+  pendingMigrateAt: number | null;
 }
 
 export interface NodeRow {
@@ -647,7 +655,11 @@ export class HubDb {
         node_id TEXT,
         online INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        device_id TEXT
+        device_id TEXT,
+        region TEXT NOT NULL DEFAULT '',
+        region_source TEXT NOT NULL DEFAULT '',
+        region_updated_at INTEGER,
+        pending_migrate_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS refresh_tokens (
         id INTEGER PRIMARY KEY,
@@ -1232,6 +1244,11 @@ export class HubDb {
     if (!hostCols.has("device_id")) this.db.exec(`ALTER TABLE hosts ADD COLUMN device_id TEXT`);
     // 吊销来源：user（可复活）/ admin（不可复活）；老数据 NULL → 视为不可复活（保守）
     if (!hostCols.has("revoked_by")) this.db.exec(`ALTER TABLE hosts ADD COLUMN revoked_by TEXT`);
+    // 74: host region (IP-inferred / admin override) + source + updated time + pending-migration marker.
+    if (!hostCols.has("region")) this.db.exec(`ALTER TABLE hosts ADD COLUMN region TEXT NOT NULL DEFAULT ''`);
+    if (!hostCols.has("region_source")) this.db.exec(`ALTER TABLE hosts ADD COLUMN region_source TEXT NOT NULL DEFAULT ''`);
+    if (!hostCols.has("region_updated_at")) this.db.exec(`ALTER TABLE hosts ADD COLUMN region_updated_at INTEGER`);
+    if (!hostCols.has("pending_migrate_at")) this.db.exec(`ALTER TABLE hosts ADD COLUMN pending_migrate_at INTEGER`);
     // refresh 宽限：吊销时间 + 原因；只有 revoked_reason='rotation' 可宽限，存量行 NULL ⇒ 不可宽限（保守）
     const refreshCols = new Set(
       (this.db.prepare("PRAGMA table_info(refresh_tokens)").all() as unknown as Array<{ name: string }>).map((c) => c.name),
@@ -1380,6 +1397,10 @@ export class HubDb {
       statusAt: row.status_at === null || row.status_at === undefined ? null : Number(row.status_at),
       deviceId: row.device_id === null || row.device_id === undefined ? null : String(row.device_id),
       revokedBy: row.revoked_by === null || row.revoked_by === undefined ? null : String(row.revoked_by),
+      region: String(row.region ?? ""),
+      regionSource: String(row.region_source ?? ""),
+      regionUpdatedAt: row.region_updated_at === null || row.region_updated_at === undefined ? null : Number(row.region_updated_at),
+      pendingMigrateAt: row.pending_migrate_at === null || row.pending_migrate_at === undefined ? null : Number(row.pending_migrate_at),
     };
   }
 
@@ -2029,6 +2050,12 @@ export class HubDb {
     return info.changes > 0;
   }
 
+  /** 74: set the node placement region (set by ops in the admin console). */
+  updateNodeRegion(id: string, region: string): boolean {
+    const info = this.db.prepare("UPDATE nodes SET region = ? WHERE id = ?").run(region, id);
+    return info.changes > 0;
+  }
+
   /** R33：连续未心跳（last_heartbeat < since）的在线节点 → offline。 */
   markNodesOffline(since: number): void {
     this.db.prepare("UPDATE nodes SET status = 'offline' WHERE status = 'online' AND last_heartbeat > 0 AND last_heartbeat < ?").run(since);
@@ -2085,17 +2112,44 @@ export class HubDb {
     return info.changes > 0;
   }
 
-  /** R35/R36：从在线、已启用、且非 draining、且未满载的节点中按优先级/权重选一个。capacity=0 表示不限。 */
-  pickNode(): NodeRow | null {
+  /** R35/R36 + 74: pick one online/enabled/under-capacity node by weight; when region is given, restrict to that region (empty == cn). */
+  pickNode(region?: string): NodeRow | null {
+    const r = region ?? "";
     const row = this.db.prepare(
-      "SELECT n.* FROM nodes n WHERE n.status = 'online' AND n.enabled = 1 AND (n.capacity = 0 OR (SELECT COUNT(*) FROM hosts h WHERE h.node_id = n.id AND h.revoked_at IS NULL) < n.capacity) ORDER BY n.weight DESC, n.created_at ASC LIMIT 1",
-    ).get();
+      "SELECT n.* FROM nodes n WHERE n.status = 'online' AND n.enabled = 1 AND (? = '' OR COALESCE(NULLIF(n.region, ''), 'cn') = ?) AND (n.capacity = 0 OR (SELECT COUNT(*) FROM hosts h WHERE h.node_id = n.id AND h.revoked_at IS NULL) < n.capacity) ORDER BY n.weight DESC, n.created_at ASC LIMIT 1",
+    ).get(r, r);
     return row === undefined ? null : this.mapNode(row as unknown as Record<string, unknown>);
   }
 
-  /** R5/R40：主机 → 节点 映射（动态分配 / 迁移）。 */
+  /** 74: set host region (auto-inferred); a manual override is not overwritten. Returns whether a row was updated. */
+  setHostRegion(id: string, region: string, source: string, now = Date.now()): boolean {
+    const info = this.db.prepare("UPDATE hosts SET region = ?, region_source = ?, region_updated_at = ? WHERE id = ? AND (region_source IS NULL OR region_source <> 'manual')").run(region, source, now, id);
+    return info.changes > 0;
+  }
+
+  /** 74: admin override of host region; region=null clears the override (re-inferred on next handshake). */
+  setHostRegionManual(id: string, region: string | null, now = Date.now()): boolean {
+    const info = region === null
+      ? this.db.prepare("UPDATE hosts SET region = '', region_source = '', region_updated_at = ? WHERE id = ?").run(now, id)
+      : this.db.prepare("UPDATE hosts SET region = ?, region_source = 'manual', region_updated_at = ? WHERE id = ?").run(region, now, id);
+    return info.changes > 0;
+  }
+
+  /** 74: mark host for migration (admin reassign); idempotent (keeps the original time once set). */
+  requestHostMigrate(id: string, now = Date.now()): boolean {
+    const info = this.db.prepare("UPDATE hosts SET pending_migrate_at = COALESCE(pending_migrate_at, ?) WHERE id = ?").run(now, id);
+    return info.changes > 0;
+  }
+
+  /** 74: clear the pending-migration marker. */
+  clearHostMigrate(id: string): boolean {
+    const info = this.db.prepare("UPDATE hosts SET pending_migrate_at = NULL WHERE id = ?").run(id);
+    return info.changes > 0;
+  }
+
+  /** R5/R40 + 74: host → node mapping (dynamic assignment / migration); assignment clears the pending-migration marker. */
   setHostNode(hostId: string, nodeId: string | null): void {
-    this.db.prepare("UPDATE hosts SET node_id = ? WHERE id = ?").run(nodeId, hostId);
+    this.db.prepare("UPDATE hosts SET node_id = ?, pending_migrate_at = NULL WHERE id = ?").run(nodeId, hostId);
   }
 
   /** 节点路由的主机在线状态（N4 上报）。 */

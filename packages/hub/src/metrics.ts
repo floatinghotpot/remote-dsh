@@ -21,6 +21,11 @@ export class HubMetrics {
     return this.counters.get(name) ?? 0;
   }
 
+  /** Read a named counter (default 0). */
+  counterValue(name: string): number {
+    return this.counters.get(name) ?? 0;
+  }
+
   /** 设置命名 gauge（如 `node.heartbeat.lastBodyBytes`）。 */
   gauge(name: string, value: number): void {
     this.gauges.set(name, value);

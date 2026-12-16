@@ -29,6 +29,33 @@ import {
 /** portal 部署在 /portal 前缀下（host 转发的 DSH 占用根路径）。 */
 const BASE = "/portal";
 
+// ---- 74: placement region (value set matches hub regions.ts) ----
+const REGION_CODES = ["cn", "apac", "eu", "us"] as const;
+function isRegionCode(v: string): v is (typeof REGION_CODES)[number] {
+  return (REGION_CODES as readonly string[]).includes(v);
+}
+function regionLabel(t: T, code: string): string {
+  switch (code) {
+    case "cn": return t("中国区");
+    case "apac": return t("亚太区");
+    case "eu": return t("欧洲区");
+    case "us": return t("美洲区");
+    default: return code;
+  }
+}
+function regionOptions(t: T, includeEmpty = false): Array<{ value: string; label: string }> {
+  const out = REGION_CODES.map((c) => ({ value: c, label: regionLabel(t, c) }));
+  return includeEmpty ? [{ value: "", label: t("请选择区域") }, ...out] : out;
+}
+function regionSourceLabel(t: T, source: string): string {
+  switch (source) {
+    case "ip": return t("IP 推断");
+    case "default": return t("默认");
+    case "manual": return t("手动");
+    default: return "—";
+  }
+}
+
 function navigate(path: string): void {
   window.history.pushState({}, "", `${BASE}${path}`);
   window.dispatchEvent(new PopStateEvent("popstate"));
@@ -4863,6 +4890,8 @@ function AdminHosts({ isWrite }: { isWrite: boolean }): React.JSX.Element {
   const [q, setQ] = useState("");
   const [onlineFilter, setOnlineFilter] = useState("");
   const [e2eeFilter, setE2eeFilter] = useState("");
+  const [regionFilter, setRegionFilter] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [createdFrom, setCreatedFrom] = useState("");
   const [createdTo, setCreatedTo] = useState("");
   const [page, setPage] = useState(0);
@@ -4875,6 +4904,7 @@ function AdminHosts({ isWrite }: { isWrite: boolean }): React.JSX.Element {
         q: query !== "" ? query : undefined,
         online: onlineFilter !== "" ? onlineFilter : undefined,
         e2ee: e2eeFilter !== "" ? e2eeFilter : undefined,
+        region: regionFilter !== "" ? regionFilter : undefined,
         createdFrom: createdFrom !== "" ? new Date(`${createdFrom}T00:00:00`).getTime() : undefined,
         createdTo: createdTo !== "" ? new Date(`${createdTo}T23:59:59.999`).getTime() : undefined,
         limit: pageSize,
@@ -4887,7 +4917,7 @@ function AdminHosts({ isWrite }: { isWrite: boolean }): React.JSX.Element {
   useEffect(() => {
     const timer = setTimeout(() => fetch(q, page), 300);
     return () => clearTimeout(timer);
-  }, [q, page, pageSize, onlineFilter, e2eeFilter, createdFrom, createdTo]);
+  }, [q, page, pageSize, onlineFilter, e2eeFilter, regionFilter, createdFrom, createdTo]);
   const revoke = (h: AdminHostRow): void => {
     setDialog({
       title: `${t("吊销")} · ${h.name}`,
@@ -4898,6 +4928,50 @@ function AdminHosts({ isWrite }: { isWrite: boolean }): React.JSX.Element {
       danger: true,
       submit: (reason) =>
         adminApi.revokeHost(h.id, reason).then(() => { setMsg("ok"); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed")),
+    });
+  };
+  // 74: override host region (__auto__ = clear manual override, restore IP inference)
+  const editRegion = (h: AdminHostRow): void => {
+    setDialog({
+      title: `${t("修改区域")} · ${h.name}`,
+      fields: [
+        {
+          key: "region",
+          label: t("区域"),
+          value: h.regionSource === "manual" && isRegionCode(h.region) ? h.region : "__auto__",
+          options: [{ value: "__auto__", label: t("恢复自动推断") }, ...regionOptions(t)],
+        },
+      ],
+      submit: (reason, values) => {
+        const region = values.region === "__auto__" ? null : (values.region ?? "");
+        return adminApi.setHostRegion(h.id, region, reason).then(() => { setMsg("ok"); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed"));
+      },
+    });
+  };
+  const reassign = (h: AdminHostRow): void => {
+    setDialog({
+      title: `${t("重新分配")} · ${h.name}`,
+      desc: t("将把该主机重新分配到与其区域匹配的中继节点；等主机空闲后执行，期间可能短暂断连重连。"),
+      fields: [],
+      submit: (reason) => adminApi.reassignHost(h.id, reason).then(() => { setMsg(t("已排队")); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed")),
+    });
+  };
+  const reassignSelected = (): void => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    setDialog({
+      title: t("批量重新分配"),
+      desc: t("将对选中的 {n} 台主机逐台重新分配（等主机空闲后执行）。", { params: { n: ids.length } }),
+      fields: [],
+      submit: (reason) => adminApi.reassignHosts(ids, reason).then(() => { setMsg(t("已排队")); setDialog(null); setSelected(new Set()); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed")),
+    });
+  };
+  const toggleSelected = (id: string): void => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
   };
   return (
@@ -4914,27 +4988,43 @@ function AdminHosts({ isWrite }: { isWrite: boolean }): React.JSX.Element {
           <option value="yes">{t("是")}</option>
           <option value="no">{t("否")}</option>
         </select>
+        <select value={regionFilter} onChange={(e) => { setRegionFilter(e.target.value); setPage(0); }} style={adminFilterStyle()} title={t("区域")}>
+          <option value="">{t("区域")}：{t("全部")}</option>
+          {REGION_CODES.map((c) => (<option key={c} value={c}>{regionLabel(t, c)}</option>))}
+        </select>
         <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--rdsh-fg-muted)" }}>
           {t("加入时间")}
           <input type="date" value={createdFrom} onChange={(e) => { setCreatedFrom(e.target.value); setPage(0); }} style={adminFilterStyle()} />
           <span>~</span>
           <input type="date" value={createdTo} onChange={(e) => { setCreatedTo(e.target.value); setPage(0); }} style={adminFilterStyle()} />
         </label>
+        {isWrite && selected.size > 0 && (
+          <button onClick={reassignSelected} style={adminBtnStyle()}>{t("批量重新分配")}（{selected.size}）</button>
+        )}
       </div>
       {msg !== "" && <p style={{ fontSize: 12, color: "var(--rdsh-link)" }}>{msg}</p>}
       <table className="admintbl" style={adminTableStyle()}>
         <thead>
-          <tr style={{ borderBottom: "1px solid var(--rdsh-border)" }}>{[t("主机名"), t("归属"), t("在线"), t("E2EE"), t("加入时间"), t("操作")].map(adminTh)}</tr>
+          <tr style={{ borderBottom: "1px solid var(--rdsh-border)" }}>{[t("选择"), t("主机名"), t("归属"), t("在线"), t("区域"), t("当前节点"), t("E2EE"), t("加入时间"), t("操作")].map(adminTh)}</tr>
         </thead>
         <tbody>
           {(hosts ?? []).map((h) => (
             <tr key={h.id} style={{ borderBottom: "1px solid var(--rdsh-bg-subtle)" }}>
+              {adminTd(t("选择"), <input type="checkbox" checked={selected.has(h.id)} onChange={() => toggleSelected(h.id)} />)}
               {adminTd(t("主机名"), h.name)}
               {adminTd(t("归属"), <span style={{ color: "var(--rdsh-fg-muted)" }}>{h.ownerName}</span>)}
               {adminTd(t("在线"), <span style={{ color: h.online ? "var(--rdsh-success)" : "var(--rdsh-fg-subtle)", fontSize: 14 }}>{h.online ? "●" : "○"}</span>)}
+              {adminTd(t("区域"), h.region === "" ? "—" : `${regionLabel(t, h.region)}（${regionSourceLabel(t, h.regionSource)}）`)}
+              {adminTd(t("当前节点"), h.nodeAdvertiseUrl ?? h.nodeName ?? "—")}
               {adminTd(t("E2EE"), h.e2eePublicKey != null ? "🛡" : "—")}
               {adminTd(t("加入时间"), new Date(h.createdAt).toLocaleDateString())}
-              {adminTd(null, isWrite && <button onClick={() => revoke(h)} style={adminBtnStyle("danger")}>{t("吊销")}</button>)}
+              {adminTd(null, isWrite && (
+                <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button onClick={() => reassign(h)} style={adminBtnStyle("ghost")}>{t("重新分配")}</button>
+                  <button onClick={() => editRegion(h)} style={adminBtnStyle("ghost")}>{t("修改区域")}</button>
+                  <button onClick={() => revoke(h)} style={adminBtnStyle("danger")}>{t("吊销")}</button>
+                </span>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -5033,9 +5123,46 @@ function AdminNodes({ isWrite }: { isWrite: boolean }): React.JSX.Element {
       submit: (reason, values) => adminApi.renameNode(n.id, values.name ?? "", reason).then(() => { setMsg("ok"); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed")),
     });
   };
+  // 74: enabling requires a placement region (R1/R20); disabling keeps the old behavior.
   const toggleEnable = (n: AdminNodeRow): void => {
-    const act = n.enabled ? adminApi.disableNode.bind(adminApi) : adminApi.enableNode.bind(adminApi);
-    act(n.id, "toggle").then(() => { setMsg("ok"); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed"));
+    if (n.enabled) {
+      adminApi.disableNode(n.id, "toggle").then(() => { setMsg("ok"); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed"));
+      return;
+    }
+    setDialog({
+      title: `${t("启用")} · ${n.name}`,
+      desc: t("该节点即将启用并开始服务主机。"),
+      fields: [
+        {
+          key: "region",
+          label: t("放置区域"),
+          value: isRegionCode(n.region) ? n.region : "",
+          options: regionOptions(t, true),
+        },
+      ],
+      submit: (reason, values) => {
+        if (!isRegionCode(values.region ?? "")) {
+          setMsg(t("请选择放置区域"));
+          return;
+        }
+        return adminApi.enableNode(n.id, reason, values.region).then(() => { setMsg("ok"); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed"));
+      },
+    });
+  };
+  const editRegion = (n: AdminNodeRow): void => {
+    setDialog({
+      title: `${t("修改区域")} · ${n.name}`,
+      desc: t("该节点现有 {n} 台主机；改区后可能区域失配，将在重连或重新分配时纠正。", { params: { n: n.hostCount } }),
+      fields: [
+        {
+          key: "region",
+          label: t("放置区域"),
+          value: isRegionCode(n.region) ? n.region : "cn",
+          options: regionOptions(t),
+        },
+      ],
+      submit: (reason, values) => adminApi.setNodeRegion(n.id, values.region ?? "", reason).then(() => { setMsg("ok"); setDialog(null); reload(); }).catch((e: unknown) => setMsg(e instanceof Error ? e.message : "failed")),
+    });
   };
   return (
     <div>
@@ -5108,7 +5235,7 @@ function AdminNodes({ isWrite }: { isWrite: boolean }): React.JSX.Element {
       )}
       <table className="admintbl" style={adminTableStyle()}>
         <thead>
-          <tr style={{ borderBottom: "1px solid var(--rdsh-border)" }}>{[t("状态", { en: "Status" }), t("对外地址", { en: "Advertise URL" }), t("IP", { en: "IP" }), t("主机数", { en: "Hosts" }), t("活跃会话", { en: "Sessions" }), t("当前带宽", { en: "Bandwidth" }), t("最后心跳", { en: "Last heartbeat" }), t("操作", { en: "Actions" })].map(adminTh)}</tr>
+          <tr style={{ borderBottom: "1px solid var(--rdsh-border)" }}>{[t("状态", { en: "Status" }), t("对外地址", { en: "Advertise URL" }), t("区域", { en: "Region" }), t("IP", { en: "IP" }), t("主机数", { en: "Hosts" }), t("活跃会话", { en: "Sessions" }), t("当前带宽", { en: "Bandwidth" }), t("最后心跳", { en: "Last heartbeat" }), t("操作", { en: "Actions" })].map(adminTh)}</tr>
         </thead>
         <tbody>
           {(nodes ?? []).map((n) => (
@@ -5119,6 +5246,7 @@ function AdminNodes({ isWrite }: { isWrite: boolean }): React.JSX.Element {
                 </span>
               ))}
               {adminTd(t("对外地址", { en: "Advertise URL" }), <button onClick={() => navigate(`/admin/nodes/${encodeURIComponent(n.id)}`)} style={{ ...adminBtnStyle("ghost"), padding: 0 }}>{n.advertiseUrl}</button>)}
+              {adminTd(t("区域", { en: "Region" }), n.region === "" ? t("中国区（默认）") : regionLabel(t, n.region))}
               {adminTd(t("IP", { en: "IP" }), <span style={{ color: "var(--rdsh-fg-muted)" }}>{n.lastIp ?? "—"}</span>)}
               {adminTd(t("主机数", { en: "Hosts" }), String(n.hostCount))}
               {adminTd(t("活跃会话", { en: "Sessions" }), String(n.bandwidth?.activeStreams ?? 0))}
@@ -5128,6 +5256,7 @@ function AdminNodes({ isWrite }: { isWrite: boolean }): React.JSX.Element {
                 <span style={{ display: "flex", gap: 6 }}>
                   <button onClick={() => toggleEnable(n)} style={adminBtnStyle("ghost")}>{n.enabled ? t("禁用", { en: "Disable" }) : t("启用", { en: "Enable" })}</button>
                   <button onClick={() => rename(n)} style={adminBtnStyle("ghost")}>{t("重命名", { en: "Rename" })}</button>
+                  <button onClick={() => editRegion(n)} style={adminBtnStyle("ghost")}>{t("改区域", { en: "Region" })}</button>
                   <button onClick={() => revoke(n)} style={adminBtnStyle("danger")}>{t("吊销", { en: "Revoke" })}</button>
                 </span>
               ))}
@@ -5282,7 +5411,7 @@ function AdminNodeDetail({ nodeId, isWrite }: { nodeId: string; isWrite: boolean
       <div style={{ border: "1px solid var(--rdsh-border)", borderRadius: 10, padding: 14, marginBottom: 12, background: "var(--rdsh-bg-surface)" }}>
         <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: 0 }}>{t("对外地址", { en: "Advertise URL" })}：{n.advertiseUrl}</p>
         <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "4px 0 0" }}>nodeId：{n.id}</p>
-        <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "4px 0 0" }}>{t("状态", { en: "Status" })}：{n.status} · {t("优先级", { en: "Weight" })} {n.weight} · {t("容量", { en: "Capacity" })} {n.capacity === 0 ? "∞" : n.capacity}</p>
+        <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "4px 0 0" }}>{t("状态", { en: "Status" })}：{n.status} · {t("优先级", { en: "Weight" })} {n.weight} · {t("容量", { en: "Capacity" })} {n.capacity === 0 ? "∞" : n.capacity} · {t("区域", { en: "Region" })} {n.region === "" ? t("中国区（默认）") : regionLabel(t, n.region)}</p>
         <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "4px 0 0" }}>{t("最后心跳", { en: "Last heartbeat" })}：{n.lastHeartbeat > 0 ? new Date(n.lastHeartbeat).toLocaleString() : "—"}</p>
       </div>
       <div style={{ border: "1px solid var(--rdsh-border)", borderRadius: 10, padding: 14, marginBottom: 12, background: "var(--rdsh-bg-surface)" }}>

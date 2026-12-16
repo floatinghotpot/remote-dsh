@@ -79,6 +79,10 @@ export function mapHost(row: Record<string, unknown>): HostRow {
     statusAt: row.status_at === null || row.status_at === undefined ? null : Number(row.status_at),
     deviceId: row.device_id === null || row.device_id === undefined ? null : String(row.device_id),
     revokedBy: row.revoked_by === null || row.revoked_by === undefined ? null : String(row.revoked_by),
+    region: String(row.region ?? ""),
+    regionSource: String(row.region_source ?? ""),
+    regionUpdatedAt: row.region_updated_at === null || row.region_updated_at === undefined ? null : Number(row.region_updated_at),
+    pendingMigrateAt: row.pending_migrate_at === null || row.pending_migrate_at === undefined ? null : Number(row.pending_migrate_at),
   };
 }
 

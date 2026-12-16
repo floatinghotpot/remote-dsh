@@ -90,16 +90,24 @@
 
 ## N5 — 数据同步（`POST /api/nodes/sync`）
 
-拉取本节点全部主机的归属、用户 `ver`、公钥、draining 迁移票据、欠费拦截集合。
+拉取本节点全部主机的归属、用户 `ver`、公钥、迁移票据、欠费拦截集合。
 
 **响应**：
 
 | 字段 | 说明 |
 |---|---|
-| `hosts[]` | `{ hostId, ownerId, online, userVers, migrateTo? }` |
+| `hosts[]` | `{ hostId, ownerId, online, userVers, migrateTo? }`；74 起 `migrateTo` 的触发条件扩展见下 |
 | `hostCookiePubKey` | host cookie 验签公钥（hex） |
 | `draining` | 本节点是否处于退役迁移 |
 | `blockedUserIds` | 欠费越下限、需拦截的用户 |
+| `hubInstances[]` | 活跃 Hub 实例 `{ url, region }`；74 起**不再按节点放置区域过滤** |
+
+### `migrateTo` 触发条件（74-relay-region-allocation）
+
+- 原先：仅 `draining` 节点为全部主机下发。
+- 现在：`draining` **或** 主机存在待迁移标记（后台触发重新分配，`pending_migrate_at` 非空且当前节点区域与主机区域不匹配）时下发；
+  目标节点**逐主机**按主机区域选择（同区优先；cn 主机永不跨区；其余主机可按配置的 `fallbackRegions` 回退）。
+- relay 侧行为不变：仍只在连接活跃流归零时发送 REDIRECT（等空闲、不打断会话）。「强制立即迁」需 relay 支持，**本轮不做**（路径 B：不改中继节点）。
 
 ---
 

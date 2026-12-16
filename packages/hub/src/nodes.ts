@@ -12,6 +12,7 @@ import { sha256, randomToken } from "./jwt.ts";
 import { clientIp, writeError } from "./api.ts";
 import type { HubRuntime } from "./api.ts";
 import { RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, type NodeRow } from "./db.ts";
+import { allocationConfig, effectiveHostRegion, effectiveNodeRegion, selectTargetNode } from "./allocation.ts";
 
 /** 请求体读取结果：区分「超限」与「坏 JSON」（70 A4：超限不再静默）。 */
 type BodyResult =
@@ -272,7 +273,7 @@ export async function handleNodeSync(req: IncomingMessage, res: ServerResponse, 
   }
   // P1.5 迁移（R39）：draining 节点 → 每个主机给一张账号服务签发的迁移票据。
   const draining = node.status === "draining";
-  const target = draining ? await runtime.store.pickNode() : null;
+  const allocCfg = allocationConfig(runtime.config);
   const expiresAt = Date.now() + 5 * 60 * 1000; // 5 分钟票据 TTL
   // 43b：并行处理 host（并发上限 50），避免 PG 下逐 host 顺序 await 的 N 次 RTT。
   const nodeHosts = await runtime.store.listHostsByNode(node.id);
@@ -290,9 +291,28 @@ export async function handleNodeSync(req: IncomingMessage, res: ServerResponse, 
         if (u !== null) userVers[String(u.id)] = u.ver;
       }
       const entry: Record<string, unknown> = { hostId: h.id, ownerId: h.ownerId, online: true, userVers };
-      if (draining && target !== null && target.id !== node.id && runtime.hostCookieSigner !== undefined) {
-        const nodeUrl = `wss://${hostOf(target.advertiseUrl)}/tunnel`;
-        entry.migrateTo = { nodeUrl, expiresAt, sig: runtime.hostCookieSigner.sign(`${h.id}.${nodeUrl}.${expiresAt}`) };
+      // 74: per-host migration target by region; triggered when draining OR pending reassign (with a region mismatch).
+      const hostRegion = effectiveHostRegion(h.region, allocCfg.defaultRegion);
+      const regionMismatch = effectiveNodeRegion(node.region) !== hostRegion;
+      const pending = h.pendingMigrateAt !== null;
+      const mustLeave = draining;
+      const wantReassign = pending && regionMismatch;
+      if ((mustLeave || wantReassign) && runtime.hostCookieSigner !== undefined) {
+        // draining: must leave this node → same-region first, then fall back via fallbackRegions;
+        // reassign: same-region only (no cross-region fallback, to avoid pointless churn between cross-region nodes).
+        const target = mustLeave
+          ? await selectTargetNode(hostRegion, runtime.store, allocCfg)
+          : await runtime.store.pickNode(hostRegion);
+        if (target !== null && target.id !== node.id) {
+          const nodeUrl = `wss://${hostOf(target.advertiseUrl)}/tunnel`;
+          entry.migrateTo = { nodeUrl, expiresAt, sig: runtime.hostCookieSigner.sign(`${h.id}.${nodeUrl}.${expiresAt}`) };
+        } else if (wantReassign) {
+          // no usable target or target == current node: clear the pending marker (idempotent, avoid retry loops).
+          await runtime.store.clearHostMigrate(h.id);
+        }
+      } else if (pending && !draining) {
+        // current node region already matches the host region, no migration needed → clear the marker.
+        await runtime.store.clearHostMigrate(h.id);
       }
       return entry;
     }));
@@ -318,9 +338,9 @@ export async function handleNodeSync(req: IncomingMessage, res: ServerResponse, 
     if (balance.total <= floorMicro) blockedUserIds.push(uid);
   }
 
-  // 71 B6：同区活跃实例（relay 逐个推 N2；按 url 稳定排序，避免游标乱序）。
-  const regionFilter = node.region !== "" ? node.region : undefined;
-  const hubInstances = await runtime.store.listHubInstances(Date.now() - 90_000, regionFilter);
+  // 71 B6: active instances (relay pushes N2 to each; stable url order to avoid cursor churn).
+  // 74: no longer filtered by node.region (placement region vs hub-cluster region are distinct; no filtering for a single hub).
+  const hubInstances = await runtime.store.listHubInstances(Date.now() - 90_000);
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({
     hosts,

@@ -25,7 +25,10 @@ import { authenticate, clientIp, handleApi, writeError, sweepBilling } from "./a
 import type { HubRuntime } from "./api.ts";
 import type { EmailConfig } from "./email/types.ts";
 import type { SmsConfig } from "./sms/types.ts";
-import type { CaptchaConfig, SecurityConfig, BillingConfig, SiteConfig, E2eeConfig, BackupConfig, WechatLoginConfig, WechatAppLoginConfig, AppleLoginConfig, LlmModelConfig } from "./config.ts";
+import type { CaptchaConfig, SecurityConfig, BillingConfig, SiteConfig, E2eeConfig, BackupConfig, WechatLoginConfig, WechatAppLoginConfig, AppleLoginConfig, LlmModelConfig, RelayAllocationConfig } from "./config.ts";
+import { allocationConfig, inferHostRegion, selectNodeForHost } from "./allocation.ts";
+import { createGeoLookup, type GeoLookup } from "./geo.ts";
+import { isRegion } from "./regions.ts";
 import { TunnelConn, TunnelRegistry } from "./tunnel.ts";
 import type { TunnelTimings } from "./tunnel.ts";
 import { EventHub, createEventsServer } from "./events.ts";
@@ -95,6 +98,10 @@ export interface HubServerOptions {
   hostCookieDomain?: string;
   /** 默认 relay 的对客 URL；配置后 host 列表与进入 302 强制走该 URL（避免与站点根路径混用） */
   defaultRelayUrl?: string;
+  /** 74: relay allocation config (host region inference + fallback strategy). */
+  relayAllocation?: RelayAllocationConfig;
+  /** 74: injected GeoIP lookup (for tests; default is created from relayAllocation.geoip). */
+  geo?: GeoLookup;
   /** host cookie 的 Ed25519 签名器（R17；迁移票据签发 + 公钥下发） */
   hostCookieSigner?: HostCookieSigner;
   /** LLM 模型目录（上游同步 + key 池 KEK；serve.ts 从 hub.json 传入） */
@@ -202,6 +209,7 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
       hostCookieDomain: opts.hostCookieDomain,
       defaultRelayUrl: opts.defaultRelayUrl,
       relay: opts.relay,
+      relayAllocation: opts.relayAllocation,
       llm: opts.llm,
     },
     db: opts.db,
@@ -218,6 +226,10 @@ export async function startHubServer(opts: HubServerOptions): Promise<RunningHub
     metrics: new HubMetrics(),
     hostCookieSigner: opts.hostCookieSigner,
   };
+  if (opts.geo !== undefined) runtime.geo = opts.geo;
+  else if (opts.relayAllocation?.geoip !== undefined) {
+    runtime.geo = await createGeoLookup(opts.relayAllocation.geoip);
+  }
 
   // 计费状态机定时扫描（每分钟）：trial/subscribed 到期 → grace → free。
   // 多实例（PG）加 advisory lock：同一时刻只让一个实例跑，避免重复审计/降级（71 B4）。
@@ -491,14 +503,53 @@ async function handleTunnelUpgrade(req: IncomingMessage, socket: Duplex, head: B
     socket.destroy();
     return;
   }
-  // 动态分配（R35/R35a）：sticky 节点在线则沿用；离线/不存在则重新 pickNode（自愈）。
+  // 74: re-infer the host region from the gateway egress IP (manual override is preserved), then assign a node by region.
+  const allocCfg = allocationConfig(runtime.config);
+  const srcIp = clientIp(req, runtime);
+  let hostRegion = host.region;
+  let unknownRegion = !isRegion(host.region);
+  let regionChanged = false;
+  if (host.regionSource !== "manual") {
+    const cc = runtime.geo?.lookupCountry(srcIp) ?? null;
+    const inferred = inferHostRegion(cc, allocCfg.defaultRegion);
+    const changed = inferred.region !== host.region || inferred.source !== host.regionSource;
+    if (changed) {
+      const updated = await runtime.store.setHostRegion(host.id, inferred.region, inferred.source);
+      if (!updated) {
+        // concurrent manual override won: use the manual value from the DB.
+        const fresh = await runtime.store.getHostById(host.id);
+        if (fresh !== null && fresh.regionSource === "manual") {
+          hostRegion = fresh.region;
+          unknownRegion = !isRegion(fresh.region);
+        } else {
+          hostRegion = inferred.region;
+          unknownRegion = inferred.source === "default";
+          regionChanged = true;
+        }
+      } else {
+        hostRegion = inferred.region;
+        unknownRegion = inferred.source === "default";
+        regionChanged = true;
+      }
+    } else {
+      hostRegion = inferred.region;
+      unknownRegion = inferred.source === "default";
+    }
+  }
+  // Dynamic assignment (R35/R35a + 74): reuse the sticky node when online and region-matching; otherwise pick a same-region/fallback node by host region (self-heal).
   // 仅对声明能跟随 307 的新 gateway 生效（握手头 x-rdsh-relay-follow: 1）；老 gateway 不带此头，
   // 拿到 307 只会 terminate + 重连循环，故直接兜底直连。
   const follow = req.headers["x-rdsh-relay-follow"];
   if ((Array.isArray(follow) ? follow[0] : follow) === "1") {
-    let node = host.nodeId !== null ? await runtime.store.getNodeById(host.nodeId) : null;
-    if (node === null || node.status !== "online") {
-      node = await runtime.store.pickNode();
+    const outcome = await selectNodeForHost({ id: host.id, nodeId: host.nodeId, region: hostRegion }, runtime.store, allocCfg);
+    const node = outcome.node;
+    if (unknownRegion) {
+      runtime.metrics.inc("relay.assign.unknown");
+      if (regionChanged) await runtime.store.recordAudit(host.ownerId, "relay.assign.unknown", { hostId: host.id, hostRegion: outcome.hostRegion }, srcIp, Date.now(), { source: "system" });
+    }
+    if (outcome.reason === "fallback" && node !== null) {
+      runtime.metrics.inc("relay.assign.fallback");
+      await runtime.store.recordAudit(host.ownerId, "relay.assign.fallback", { hostId: host.id, hostRegion: outcome.hostRegion, nodeId: node.id, nodeRegion: node.region }, srcIp, Date.now(), { source: "system" });
     }
     if (node !== null) {
       await runtime.store.setHostNode(host.id, node.id);

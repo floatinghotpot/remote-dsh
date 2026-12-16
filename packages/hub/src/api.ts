@@ -8,6 +8,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { HubConfig, PlanSpec, WechatLoginConfig, AppleLoginConfig } from "./config.ts";
+import type { GeoLookup } from "./geo.ts";
 import { BILLING_DEFAULTS } from "./config.ts";
 import { RELAY_BYTES_PER_CREDIT, RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, LLM_INPUT_MODALITIES, type HubDb, type UserRow, type UsageDayRow, type HostRow, type OrderRow, type SubscriptionRow, type LlmModelInputSource, type LlmModelRow } from "./db.ts";
 import type { HubAuth } from "./auth.ts";
@@ -35,7 +36,9 @@ import { verifyCaptchaParam } from "./captcha/aliyun.ts";
 import { DailyWindowLimiter } from "./ratelimit.ts";
 import { clearHostCookie, rootDomain } from "./server.ts";
 import { AdminError } from "./admin.ts";
-import { handleNodeRegister, handleNodeHeartbeat, handleNodeHosts, handleNodeSync, handleNodeLeave, handleNodeAssign, authenticateNode } from "./nodes.ts";
+import { handleNodeRegister, handleNodeHeartbeat, handleNodeHosts, handleNodeSync, handleNodeLeave, handleNodeAssign, authenticateNode, hostOf } from "./nodes.ts";
+import { isRegion } from "./regions.ts";
+import { allocationConfig, effectiveHostRegion, effectiveNodeRegion } from "./allocation.ts";
 import { handleInternalApi } from "./internal-llm.ts";
 import { handleInternalVoice } from "./internal-voice.ts";
 import { handleVoiceConfig, handleVoiceSession } from "./voice-session.ts";
@@ -88,6 +91,8 @@ export interface HubRuntime {
   hostCookieSigner?: HostCookieSigner;
   /** 每节点 N2 心跳序号水位（70 A4 增量心跳；进程内存，hub 重启归零）。 */
   nodeSeqs?: Map<string, number>;
+  /** 74: IP → country code (unavailable → inference fails over to the default region). */
+  geo?: GeoLookup;
   /** 用户缓存条目数（70 U6 健康指标；SQLite 模式无缓存 → undefined）。 */
   userCacheSize?: () => number;
 }
@@ -400,19 +405,30 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const createdTo = parseMs(url.searchParams.get("createdTo"));
     const onlineRaw = url.searchParams.get("online");
     const onlineFilter = onlineRaw === "online" ? true : onlineRaw === "offline" ? false : undefined;
+    const regionRaw = url.searchParams.get("region") ?? "";
+    if (regionRaw !== "" && !isRegion(regionRaw)) {
+      writeError(res, 400, "BAD_REQUEST", "invalid region");
+      return true;
+    }
+    const regionFilter = regionRaw !== "" ? regionRaw : undefined;
     const limit = clampLimit(url.searchParams.get("limit"));
     const offset = Math.max(0, parseInt(url.searchParams.get("offset") ?? "0", 10) || 0);
+    const nodesById = new Map((await store.listNodes()).map((n) => [n.id, n] as const));
     // online 混了 DB 列（node 分配的主机）+ 运行时 tunnel 状态 → 不能纯 SQL 过滤：
-    // 先按 SQL 条件取全量、再按 online 过滤、最后手动分页（管理列表量级可控）。
-    if (onlineFilter !== undefined) {
-      const all = (await store.listHostsPage({ q, e2ee, createdFrom, createdTo, limit: 1_000_000, offset: 0 })).rows
-        .map((h) => adminHostView(h, runtime));
-      const matched = all.filter((h) => h.online === onlineFilter);
+    // fetch all rows matching the SQL filters, then filter by online/region, then paginate in memory (admin list is bounded).
+    if (onlineFilter !== undefined || regionFilter !== undefined) {
+      const defaultRegion = allocationConfig(runtime.config).defaultRegion;
+      const rawRows = (await store.listHostsPage({ q, e2ee, createdFrom, createdTo, limit: 1_000_000, offset: 0 })).rows;
+      const filteredRows = regionFilter !== undefined
+        ? rawRows.filter((h) => effectiveHostRegion(h.region, defaultRegion) === regionFilter)
+        : rawRows;
+      const all = filteredRows.map((h) => adminHostView(h, runtime, nodesById));
+      const matched = onlineFilter !== undefined ? all.filter((h) => h.online === onlineFilter) : all;
       res.end(JSON.stringify({ hosts: matched.slice(offset, offset + limit), total: matched.length }));
       return true;
     }
     const { rows, total } = await store.listHostsPage({ q, e2ee, createdFrom, createdTo, limit, offset });
-    const hosts = rows.map((h) => adminHostView(h, runtime));
+    const hosts = rows.map((h) => adminHostView(h, runtime, nodesById));
     res.end(JSON.stringify({ hosts, total }));
     return true;
   }
@@ -471,6 +487,20 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const nodes = await store.listNodes();
     let relayConnections = 0;
     for (const n of nodes) relayConnections += n.connections;
+    // 74: host-region × node-region host counts (to verify US hosts actually land on US nodes).
+    const allocCfg = allocationConfig(runtime.config);
+    const nodesForAssign = new Map(nodes.map((n) => [n.id, n] as const));
+    const assignmentCounts = new Map<string, number>();
+    for (const h of await store.listAllHosts()) {
+      const hostRegion = effectiveHostRegion(h.region, allocCfg.defaultRegion);
+      const nodeRegion = h.nodeId !== null && nodesForAssign.has(h.nodeId) ? effectiveNodeRegion(nodesForAssign.get(h.nodeId)!.region) : "none";
+      const key = `${hostRegion}:${nodeRegion}`;
+      assignmentCounts.set(key, (assignmentCounts.get(key) ?? 0) + 1);
+    }
+    const relayAssignment = [...assignmentCounts.entries()].map(([key, count]) => {
+      const [hostRegion, nodeRegion] = key.split(":");
+      return { hostRegion, nodeRegion, count };
+    });
     const usageStats = runtime.usage.stats();
     res.end(
       JSON.stringify({
@@ -485,6 +515,13 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
         usage: { flushRows: usageStats.lastFlushRows, flushMs: usageStats.lastFlushMs, dirty: usageStats.dirty },
         n2: { lastBodyBytes: runtime.metrics.gaugeValue("node.heartbeat.lastBodyBytes") },
         relay: { nodes: nodes.length, connections: relayConnections },
+        relayAllocation: {
+          defaultRegion: allocCfg.defaultRegion,
+          fallbackRegions: allocCfg.fallbackRegions,
+          fallback: runtime.metrics.counterValue("relay.assign.fallback"),
+          unknown: runtime.metrics.counterValue("relay.assign.unknown"),
+          assignment: relayAssignment,
+        },
       }),
     );
     return true;
@@ -636,6 +673,62 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     return true;
   }
 
+  // 74: host region override (R4) — region=null clears the override and restores auto inference.
+  const hostRegionRoute = /^\/api\/admin\/hosts\/([^/]+)\/region$/.exec(path);
+  if (hostRegionRoute !== null && method === "POST") {
+    const hostId = decodeURIComponent(hostRegionRoute[1]!);
+    const body = await readJsonBody(req);
+    if (body === null || body.region === undefined) {
+      writeError(res, 400, "BAD_REQUEST", "region required (string or null)");
+      return true;
+    }
+    const rawRegion = body.region;
+    if (rawRegion !== null && (typeof rawRegion !== "string" || !isRegion(rawRegion))) {
+      writeError(res, 400, "BAD_REQUEST", "invalid region");
+      return true;
+    }
+    try {
+      await admin.setHostRegionOverride(store, ctx, hostId, rawRegion as string | null, requireReason(body) ?? "no reason");
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      writeAdminError(res, err);
+    }
+    return true;
+  }
+
+  // 74: reassign hosts (R12) — set pending-migration markers in bulk (next N5 round sends migrateTo).
+  if (path === "/api/admin/hosts/reassign" && method === "POST") {
+    const body = await readJsonBody(req);
+    const hostIds = Array.isArray(body?.hostIds) ? body.hostIds.filter((x): x is string => typeof x === "string" && x !== "") : [];
+    if (hostIds.length === 0) {
+      writeError(res, 400, "BAD_REQUEST", "hostIds required");
+      return true;
+    }
+    try {
+      const out = await admin.requestHostReassign(store, ctx, hostIds, requireReason(body) ?? "no reason");
+      res.end(JSON.stringify({ ok: true, queued: out.queued }));
+    } catch (err) {
+      writeAdminError(res, err);
+    }
+    return true;
+  }
+  const hostReassign = /^\/api\/admin\/hosts\/([^/]+)\/reassign$/.exec(path);
+  if (hostReassign !== null && method === "POST") {
+    const hostId = decodeURIComponent(hostReassign[1]!);
+    const body = await readJsonBody(req);
+    if (await store.getHostById(hostId) === null) {
+      writeError(res, 404, "NOT_FOUND", "host not found");
+      return true;
+    }
+    try {
+      const out = await admin.requestHostReassign(store, ctx, [hostId], requireReason(body) ?? "no reason");
+      res.end(JSON.stringify({ ok: true, queued: out.queued }));
+    } catch (err) {
+      writeAdminError(res, err);
+    }
+    return true;
+  }
+
   // ---- 集群（71 U5）：实例列表 + relay.builtin 开关 ----
   if (path === "/api/admin/cluster" && method === "GET") {
     const instances = await runtime.store.listHubInstances(Date.now() - 90_000);
@@ -669,6 +762,26 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     return true;
   }
 
+  // 74: hot-reload the GeoIP db (deployment downloads a new .mmdb and atomically replaces it, then calls this endpoint).
+  if (path === "/api/admin/geoip/reload" && method === "POST") {
+    if (ctx.role !== "operator" && ctx.role !== "admin") {
+      writeError(res, 403, "FORBIDDEN", "role cannot perform this action");
+      return true;
+    }
+    if (runtime.geo === undefined) {
+      writeError(res, 400, "BAD_REQUEST", "geoip is not configured");
+      return true;
+    }
+    try {
+      await runtime.geo.reload();
+      await store.recordAudit(null, "geoip.reload", {}, ctx.ip, Date.now(), { source: "admin", actorUserId: ctx.actorId });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      writeAdminError(res, err);
+    }
+    return true;
+  }
+
   // ---- 中继节点（30-relay-node，R29–R34）----
   if (path === "/api/admin/nodes" && method === "GET") {
     const limit = clampLimit(url.searchParams.get("limit"));
@@ -686,8 +799,18 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
       writeError(res, 400, "BAD_REQUEST", "name + advertiseUrl required");
       return true;
     }
+    const region = typeof body?.region === "string" ? body.region : "";
+    if (!isRegion(region)) {
+      writeError(res, 400, "BAD_REQUEST", "valid region required");
+      return true;
+    }
+    const urlErr = nodeAdvertiseUrlError(advertiseUrl, runtime);
+    if (urlErr !== null) {
+      writeError(res, 400, "BAD_REQUEST", urlErr);
+      return true;
+    }
     try {
-      const out = await admin.createNodeToken(store, ctx, { name, advertiseUrl, capacity: Number(body?.capacity ?? 0), weight: Number(body?.weight ?? 100) });
+      const out = await admin.createNodeToken(store, ctx, { name, advertiseUrl, capacity: Number(body?.capacity ?? 0), weight: Number(body?.weight ?? 100), region });
       res.end(JSON.stringify(out));
     } catch (err) {
       writeAdminError(res, err);
@@ -735,14 +858,59 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     return true;
   }
 
+  // 74: set the node placement region (R1/R20; may be set together with enable).
+  const nodeRegion = /^\/api\/admin\/nodes\/([^/]+)\/region$/.exec(path);
+  if (nodeRegion !== null && method === "POST") {
+    const nodeId = decodeURIComponent(nodeRegion[1]!);
+    const body = await readJsonBody(req);
+    const region = typeof body?.region === "string" ? body.region : "";
+    if (!isRegion(region)) {
+      writeError(res, 400, "BAD_REQUEST", "valid region required");
+      return true;
+    }
+    const node = await store.getNodeById(nodeId);
+    if (node === null) {
+      writeError(res, 404, "NOT_FOUND", "node not found");
+      return true;
+    }
+    const urlErr = nodeAdvertiseUrlError(node.advertiseUrl, runtime);
+    if (urlErr !== null) {
+      writeError(res, 400, "BAD_REQUEST", urlErr);
+      return true;
+    }
+    try {
+      await admin.setNodeRegion(store, ctx, nodeId, region, requireReason(body) ?? "no reason");
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      writeAdminError(res, err);
+    }
+    return true;
+  }
+
   const nodeToggle = /^\/api\/admin\/nodes\/([^/]+)\/(enable|disable)$/.exec(path);
   if (nodeToggle !== null && method === "POST") {
     const nodeId = decodeURIComponent(nodeToggle[1]!);
     const enable = nodeToggle[2] === "enable";
     const body = await readJsonBody(req);
     try {
-      if (enable) await admin.enableNode(store, ctx, nodeId, requireReason(body) ?? "no reason");
-      else await admin.disableNode(store, ctx, nodeId, requireReason(body) ?? "no reason");
+      if (enable) {
+        const region = typeof body?.region === "string" ? body.region : undefined;
+        if (region !== undefined && !isRegion(region)) {
+          writeError(res, 400, "BAD_REQUEST", "invalid region");
+          return true;
+        }
+        const node = await store.getNodeById(nodeId);
+        if (node !== null) {
+          const urlErr = nodeAdvertiseUrlError(node.advertiseUrl, runtime);
+          if (urlErr !== null) {
+            writeError(res, 400, "BAD_REQUEST", urlErr);
+            return true;
+          }
+        }
+        await admin.enableNode(store, ctx, nodeId, requireReason(body) ?? "no reason", region);
+      } else {
+        await admin.disableNode(store, ctx, nodeId, requireReason(body) ?? "no reason");
+      }
       res.end(JSON.stringify({ ok: true }));
     } catch (err) {
       writeAdminError(res, err);
@@ -2908,9 +3076,20 @@ async function handlePassword(req: IncomingMessage, res: ServerResponse, runtime
 }
 
 /** 管理面 host 视图：剔除仅供内部匹配的 `deviceId`（不对外暴露）。 */
-function adminHostView(h: HostRow, runtime: HubRuntime): Record<string, unknown> {
+function adminHostView(h: HostRow, runtime: HubRuntime, nodes?: Map<string, { name: string; advertiseUrl: string }>): Record<string, unknown> {
   const { deviceId: _deviceId, ...rest } = h;
-  return { ...rest, online: isHostOnline(h, runtime) };
+  const node = h.nodeId !== null ? nodes?.get(h.nodeId) : undefined;
+  return { ...rest, online: isHostOnline(h, runtime), nodeName: node?.name ?? null, nodeAdvertiseUrl: node?.advertiseUrl ?? null };
+}
+
+/** 74/R16: the node advertise URL must be under the host-cookie root domain (pass when the root is unconfigured). */
+export function nodeAdvertiseUrlError(advertiseUrl: string, runtime: HubRuntime): string | null {
+  const root = runtime.config.hostCookieDomain;
+  if (root === undefined || root === "") return null;
+  const base = root.startsWith(".") ? root.slice(1) : root;
+  const host = hostOf(advertiseUrl);
+  if (host === "" || (host !== base && !host.endsWith(`.${base}`))) return `advertiseUrl must be under cookie domain ${root}`;
+  return null;
 }
 
 /** 主机在线：节点路由用内存 presence（N2 心跳/N4）；hub 路由（无节点）用 TunnelRegistry。 */

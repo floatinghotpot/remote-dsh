@@ -413,6 +413,12 @@ export interface AdminHostRow {
   e2eePublicKey: string | null;
   online: boolean;
   createdAt: string;
+  nodeId: string | null;
+  nodeName: string | null;
+  nodeAdvertiseUrl: string | null;
+  region: string;
+  regionSource: string;
+  regionUpdatedAt: number | null;
 }
 
 export interface AdminNodeBandwidth {
@@ -656,11 +662,12 @@ export const adminApi = {
   userCredits(id: number): Promise<AdminUserCredits> {
     return adminJson(`/api/admin/credits?userId=${id}`);
   },
-  hosts(params?: { q?: string; online?: string; e2ee?: string; createdFrom?: number; createdTo?: number; limit?: number; offset?: number }): Promise<{ hosts: AdminHostRow[]; total: number }> {
+  hosts(params?: { q?: string; online?: string; e2ee?: string; region?: string; createdFrom?: number; createdTo?: number; limit?: number; offset?: number }): Promise<{ hosts: AdminHostRow[]; total: number }> {
     const sp = new URLSearchParams();
     if (params?.q) sp.set("q", params.q);
     if (params?.online) sp.set("online", params.online);
     if (params?.e2ee) sp.set("e2ee", params.e2ee);
+    if (params?.region) sp.set("region", params.region);
     if (params?.createdFrom !== undefined) sp.set("createdFrom", String(params.createdFrom));
     if (params?.createdTo !== undefined) sp.set("createdTo", String(params.createdTo));
     if (params?.limit !== undefined) sp.set("limit", String(params.limit));
@@ -671,6 +678,15 @@ export const adminApi = {
   revokeHost(id: string, reason: string): Promise<{ ok: boolean }> {
     return adminJson(`/api/admin/hosts/${encodeURIComponent(id)}/revoke`, { method: "POST", body: JSON.stringify({ reason }) });
   },
+  setHostRegion(id: string, region: string | null, reason: string): Promise<{ ok: boolean }> {
+    return adminJson(`/api/admin/hosts/${encodeURIComponent(id)}/region`, { method: "POST", body: JSON.stringify({ region, reason }) });
+  },
+  reassignHost(id: string, reason: string): Promise<{ ok: boolean; queued: number }> {
+    return adminJson(`/api/admin/hosts/${encodeURIComponent(id)}/reassign`, { method: "POST", body: JSON.stringify({ reason }) });
+  },
+  reassignHosts(hostIds: string[], reason: string): Promise<{ ok: boolean; queued: number }> {
+    return adminJson("/api/admin/hosts/reassign", { method: "POST", body: JSON.stringify({ hostIds, reason }) });
+  },
   nodes(params?: { limit?: number; offset?: number }): Promise<{ nodes: AdminNodeRow[]; total: number }> {
     const q = new URLSearchParams();
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
@@ -678,7 +694,7 @@ export const adminApi = {
     const qs = q.toString();
     return adminJson(`/api/admin/nodes${qs !== "" ? `?${qs}` : ""}`);
   },
-  createNode(input: { name: string; advertiseUrl: string; capacity?: number; weight?: number }): Promise<{ nodeId: string; token: string }> {
+  createNode(input: { name: string; advertiseUrl: string; region: string; capacity?: number; weight?: number }): Promise<{ nodeId: string; token: string }> {
     return adminJson("/api/admin/nodes", { method: "POST", body: JSON.stringify(input) });
   },
   revokeNode(id: string, reason: string): Promise<{ ok: boolean }> {
@@ -697,8 +713,11 @@ export const adminApi = {
   renameNode(id: string, name: string, reason: string): Promise<{ ok: boolean }> {
     return adminJson(`/api/admin/nodes/${encodeURIComponent(id)}/rename`, { method: "POST", body: JSON.stringify({ name, reason }) });
   },
-  enableNode(id: string, reason: string): Promise<{ ok: boolean }> {
-    return adminJson(`/api/admin/nodes/${encodeURIComponent(id)}/enable`, { method: "POST", body: JSON.stringify({ reason }) });
+  enableNode(id: string, reason: string, region?: string): Promise<{ ok: boolean }> {
+    return adminJson(`/api/admin/nodes/${encodeURIComponent(id)}/enable`, { method: "POST", body: JSON.stringify(region !== undefined ? { reason, region } : { reason }) });
+  },
+  setNodeRegion(id: string, region: string, reason: string): Promise<{ ok: boolean }> {
+    return adminJson(`/api/admin/nodes/${encodeURIComponent(id)}/region`, { method: "POST", body: JSON.stringify({ region, reason }) });
   },
   disableNode(id: string, reason: string): Promise<{ ok: boolean }> {
     return adminJson(`/api/admin/nodes/${encodeURIComponent(id)}/disable`, { method: "POST", body: JSON.stringify({ reason }) });

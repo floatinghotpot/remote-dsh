@@ -11,6 +11,7 @@ import { grantSubscriptionBonus } from "./credits.ts";
 import { hashPassword } from "./auth.ts";
 import { randomToken, sha256 } from "./jwt.ts";
 import { randomUUID } from "node:crypto";
+import { isRegion } from "./regions.ts";
 
 /** 管理面三档角色（req R1）。 */
 export const ADMIN_ROLES = ["readonly", "operator", "admin"] as const;
@@ -226,6 +227,32 @@ export async function revokeHost(store: HubStore, ctx: AdminCtx, hostId: string,
   await audit(store, ctx, host.ownerId, "admin.revoke-host", { hostId, name: host.name }, reason);
 }
 
+// ---- host region (74-relay-region-allocation) ----
+
+/** Admin override of host region (R4); region=null clears the override (restore IP inference). */
+export async function setHostRegionOverride(store: HubStore, ctx: AdminCtx, hostId: string, region: string | null, reason: string): Promise<void> {
+  assertRole(ctx, "operator");
+  const host = await store.getHostById(hostId);
+  if (host === null) throw new AdminError("NOT_FOUND", "host not found");
+  if (region !== null && !isRegion(region)) throw new AdminError("BAD_REQUEST", "invalid region");
+  await store.setHostRegionManual(hostId, region);
+  await audit(store, ctx, host.ownerId, "host.region.override", { hostId, from: host.region, to: region }, reason);
+}
+
+/** Admin reassign (R12): set the pending-migration marker; the next N5 round sends migrateTo. */
+export async function requestHostReassign(store: HubStore, ctx: AdminCtx, hostIds: string[], reason: string): Promise<{ queued: number }> {
+  assertRole(ctx, "operator");
+  let queued = 0;
+  for (const hostId of hostIds) {
+    const host = await store.getHostById(hostId);
+    if (host === null) continue;
+    await store.requestHostMigrate(hostId);
+    queued++;
+  }
+  await audit(store, ctx, null, "host.reassign", { hostIds, queued }, reason);
+  return { queued };
+}
+
 // ---- 中继节点（30-relay-node，R29–R34）----
 
 export async function listNodes(store: HubStore): Promise<NodeRow[]> {
@@ -236,13 +263,15 @@ export async function listNodesPage(store: HubStore, limit?: number, offset?: nu
   return await store.listNodesPage(limit, offset);
 }
 
-/** 添加节点：生成节点 + 一次性明文令牌（令牌只存 sha256；域名预登记，R24）。 */
-export async function createNodeToken(store: HubStore, ctx: AdminCtx, input: { name: string; advertiseUrl: string; capacity?: number; weight?: number }): Promise<{ nodeId: string; token: string }> {
+/** Create a node: generate node + one-time plaintext token (only sha256 stored; domain pre-registered, R24).
+ *  74: direct-create enables immediately, so a placement region is required (R1/R20). */
+export async function createNodeToken(store: HubStore, ctx: AdminCtx, input: { name: string; advertiseUrl: string; capacity?: number; weight?: number; region?: string }): Promise<{ nodeId: string; token: string }> {
   assertRole(ctx, "operator");
+  if (!isRegion(input.region)) throw new AdminError("BAD_REQUEST", "valid region required");
   const nodeId = randomUUID();
   const token = randomToken();
-  await store.createNode(nodeId, input.name, input.advertiseUrl, sha256(token), "", input.capacity ?? 0, input.weight ?? 100, true, null);
-  await audit(store, ctx, null, "admin.node.create", { nodeId, name: input.name, advertiseUrl: input.advertiseUrl });
+  await store.createNode(nodeId, input.name, input.advertiseUrl, sha256(token), input.region, input.capacity ?? 0, input.weight ?? 100, true, null);
+  await audit(store, ctx, null, "admin.node.create", { nodeId, name: input.name, advertiseUrl: input.advertiseUrl, region: input.region });
   return { nodeId, token };
 }
 
@@ -265,13 +294,31 @@ export async function renameNode(store: HubStore, ctx: AdminCtx, nodeId: string,
   await audit(store, ctx, null, "admin.node.rename", { nodeId, from: node.name, to: name }, reason);
 }
 
-/** 启用节点（R9）：disabled → enabled；主机迁移由 server 层触发。 */
-export async function enableNode(store: HubStore, ctx: AdminCtx, nodeId: string, reason: string): Promise<void> {
+/** 74: set the node placement region (set by ops; may be set together with enable). */
+export async function setNodeRegion(store: HubStore, ctx: AdminCtx, nodeId: string, region: string, reason: string): Promise<void> {
   assertRole(ctx, "operator");
-  if (await store.getNodeById(nodeId) === null) throw new AdminError("NOT_FOUND", "node not found");
+  if (!isRegion(region)) throw new AdminError("BAD_REQUEST", "invalid region");
+  const node = await store.getNodeById(nodeId);
+  if (node === null) throw new AdminError("NOT_FOUND", "node not found");
+  await store.updateNodeRegion(nodeId, region);
+  await audit(store, ctx, null, "node.region.set", { nodeId, from: node.region, to: region }, reason);
+}
+
+/** Enable a node (R9 + 74 R20): disabled → enabled; host migration is triggered by the server layer.
+ *  A region must already be set before enabling (may be provided alongside this call). */
+export async function enableNode(store: HubStore, ctx: AdminCtx, nodeId: string, reason: string, region?: string): Promise<void> {
+  assertRole(ctx, "operator");
+  const node = await store.getNodeById(nodeId);
+  if (node === null) throw new AdminError("NOT_FOUND", "node not found");
+  if (region !== undefined) {
+    if (!isRegion(region)) throw new AdminError("BAD_REQUEST", "invalid region");
+    await store.updateNodeRegion(nodeId, region);
+    await audit(store, ctx, null, "node.region.set", { nodeId, from: node.region, to: region }, reason);
+  }
+  if ((region ?? node.region) === "") throw new AdminError("BAD_REQUEST", "node region required before enable");
   await store.setNodeEnabled(nodeId, true);
   await store.updateNodeStatus(nodeId, "online");
-  await audit(store, ctx, null, "admin.node.enable", { nodeId }, reason);
+  await audit(store, ctx, null, "admin.node.enable", { nodeId, region: region ?? node.region }, reason);
 }
 
 /** 禁用节点（R9/R10）：enabled → disabled + draining（触发 N5 migrateTo 迁移其名下主机）。 */

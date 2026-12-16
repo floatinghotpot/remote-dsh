@@ -59,6 +59,7 @@ export function nodes(pool: Pool): Pick<
   | "updateNodeHeartbeat"
   | "updateNodeStatus"
   | "updateNodeName"
+  | "updateNodeRegion"
   | "markNodesOffline"
   | "markNodeAlive"
   | "recordNodeMetric"
@@ -229,6 +230,11 @@ export function nodes(pool: Pool): Pick<
       return r.rowCount > 0;
     },
 
+    updateNodeRegion: async (id: string, region: string): Promise<boolean> => {
+      const r = await q(txDb(pool), "UPDATE nodes SET region = $1 WHERE id = $2", [region, id]);
+      return r.rowCount > 0;
+    },
+
     markNodesOffline: async (since: number): Promise<void> => {
       await txDb(pool).query("UPDATE nodes SET status = 'offline' WHERE status = 'online' AND last_heartbeat > 0 AND last_heartbeat < $1", [since]);
     },
@@ -298,10 +304,12 @@ export function nodes(pool: Pool): Pick<
       return r.rowCount > 0;
     },
 
-    pickNode: async (): Promise<NodeRow | null> => {
+    pickNode: async (region?: string): Promise<NodeRow | null> => {
+      const r = region ?? "";
       const row = one(
         await q(txDb(pool),
-          "SELECT n.* FROM nodes n WHERE n.status = 'online' AND n.enabled = 1 AND (n.capacity = 0 OR (SELECT COUNT(*) FROM hosts h WHERE h.node_id = n.id AND h.revoked_at IS NULL) < n.capacity) ORDER BY n.weight DESC, n.created_at ASC LIMIT 1",
+          "SELECT n.* FROM nodes n WHERE n.status = 'online' AND n.enabled = 1 AND ($1 = '' OR COALESCE(NULLIF(n.region, ''), 'cn') = $2) AND (n.capacity = 0 OR (SELECT COUNT(*) FROM hosts h WHERE h.node_id = n.id AND h.revoked_at IS NULL) < n.capacity) ORDER BY n.weight DESC, n.created_at ASC LIMIT 1",
+          [r, r],
         ),
       );
       return row === null ? null : mapNode(row);
