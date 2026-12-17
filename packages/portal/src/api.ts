@@ -100,6 +100,7 @@ export interface LlmKeyInfo {
 
 export interface AccountInfo {
   name: string;
+  displayName: string;
   role: string;
   email: string | null;
   emailVerified: boolean;
@@ -325,6 +326,9 @@ export const api = {
   accountInfo(opts?: { probe?: boolean }): Promise<AccountInfo> {
     return jsonFetch("/api/account", undefined, opts);
   },
+  updateDisplayName(displayName: string): Promise<{ ok: boolean; displayName: string }> {
+    return jsonFetch("/api/account", { method: "PATCH", body: JSON.stringify({ displayName }) });
+  },
   listLlmKeys(): Promise<{ keys: LlmKeyInfo[] }> {
     return jsonFetch("/api/account/llm/keys");
   },
@@ -383,6 +387,7 @@ export interface AdminMe {
 export interface AdminUserRow {
   id: number;
   name: string;
+  displayName: string;
   email: string | null;
   phone: string | null;
   role: string;

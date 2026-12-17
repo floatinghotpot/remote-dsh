@@ -17,6 +17,7 @@ import type { TunnelRegistry, TunnelTimings } from "./tunnel.ts";
 import type { UsageAccumulator } from "./relay-usage.ts";
 import type { PresenceDirectory } from "./presence.ts";
 import type { HubStore } from "./store.ts";
+import { defaultDisplayName, effectiveDisplayName, sanitizeExternalName, validateDisplayName } from "./display-name.ts";
 import type { Pool } from "pg";
 import type { HubMetrics } from "./metrics.ts";
 import type { EventHub } from "./events.ts";
@@ -182,10 +183,16 @@ function defaultRelayTokenName(now = new Date()): string {
 
 /** admin 面用户视图：仅暴露展示/运营所需字段，绝不外泄 passwordHash / totpSecret / ver / failedAttempts。
  * lockedUntil 可暴露（feature 16：admin 需知锁定状态与到期；失败次数不可见，防爆破反馈）。 */
+/** 登录/验证/第三方登录响应里的 user（id / name / 有效展示名）。 */
+function accountUserView(u: UserRow): { id: number; name: string; displayName: string } {
+  return { id: u.id, name: u.name, displayName: effectiveDisplayName(u) };
+}
+
 function adminUserView(u: UserRow): Record<string, unknown> {
   return {
     id: u.id,
     name: u.name,
+    displayName: effectiveDisplayName(u),
     email: u.email,
     phone: u.phone,
     role: u.role,
@@ -570,7 +577,7 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
   }
 
   // ---- 写端点（服务层 RBAC + 审计） ----
-  const userAction = /^\/api\/admin\/users\/([^/]+)\/(ban|unban|reset-password|unlock|reset-2fa|plan|grant-trial|grant-subscription|set-role|delete)$/.exec(path);
+  const userAction = /^\/api\/admin\/users\/([^/]+)\/(ban|unban|reset-password|unlock|reset-2fa|plan|grant-trial|grant-subscription|set-role|set-display-name|delete)$/.exec(path);
   if (userAction !== null && method === "POST") {
     const id = Number(decodeURIComponent(userAction[1]!));
     const action = userAction[2]!;
@@ -649,6 +656,17 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
           return true;
         }
         await admin.setUserRole(store, ctx, id, body.role, requireReason(body) ?? "no reason");
+      } else if (action === "set-display-name") {
+        if (body === null || typeof body.displayName !== "string") {
+          writeError(res, 400, "BAD_REQUEST", "displayName required");
+          return true;
+        }
+        const reason = requireReason(body);
+        if (reason === null) {
+          writeError(res, 400, "BAD_REQUEST", "reason required");
+          return true;
+        }
+        await admin.setDisplayName(store, ctx, id, body.displayName, reason);
       }
       res.end(JSON.stringify({ ok: true }));
     } catch (err) {
@@ -1744,6 +1762,10 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, runti
     await handleAccountInfo(req, res, runtime);
     return true;
   }
+  if (path === "/api/account" && method === "PATCH") {
+    await handleUpdateDisplayName(req, res, runtime);
+    return true;
+  }
   if (path === "/api/account" && method === "DELETE") {
     await handleDeleteAccount(req, res, runtime);
     return true;
@@ -2074,6 +2096,8 @@ async function handleAppleLogin(req: IncomingMessage, res: ServerResponse, runti
   if (user === null) {
     const name = `apple-${claims.sub.slice(0, 12)}`;
     user = await runtime.store.createAppleUser(name, claims.sub, claims.email, fullName);
+    await runtime.store.setDisplayName(user.id, sanitizeExternalName(fullName) ?? defaultDisplayName(user.id));
+    user = (await runtime.store.getUserById(user.id)) ?? user;
   } else {
     const email = claims.email ?? user.appleEmail;
     const fn = fullName ?? user.appleFullName;
@@ -2101,7 +2125,7 @@ async function handleAppleLogin(req: IncomingMessage, res: ServerResponse, runti
   await runtime.store.recordAudit(user.id, "apple.login.ok", {}, ip);
   appleLoginLimiter.clear(ip);
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name } }));
+  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: accountUserView(user) }));
 }
 
 /** 已登录用户绑定 Apple：验 identityToken → 越权检测 → 绑 apple_sub（+ 存令牌供删号吊销）。 */
@@ -2332,6 +2356,8 @@ async function handleWechatConfirm(req: IncomingMessage, res: ServerResponse, ru
       name = `wx_${pending.unionid ?? pending.openid}_${n++}`;
     }
     user = await runtime.store.createWechatUser(name, pending.openid, pending.unionid, pending.nickname, pending.avatar);
+    await runtime.store.setDisplayName(user.id, sanitizeExternalName(pending.nickname) ?? defaultDisplayName(user.id));
+    user = (await runtime.store.getUserById(user.id)) ?? user;
     const trialDays = runtime.config.billing?.trialDays ?? BILLING_DEFAULTS.trialDays;
     const now = Date.now();
     await runtime.store.startTrial(user.id, now, now + trialDays * 24 * 3600 * 1000);
@@ -2349,7 +2375,7 @@ async function handleWechatConfirm(req: IncomingMessage, res: ServerResponse, ru
   }
   const domain = cookieDomain(req, runtime);
   res.writeHead(200, { "content-type": "application/json", "set-cookie": [sessionCookie(tokens.accessToken, domain), refreshCookie(tokens.refreshToken, domain)] });
-  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name } }));
+  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: accountUserView(user) }));
 }
 
 /** 已登录用户绑定微信：state 绑定 userId → 302 到 qrconnect。 */
@@ -2457,7 +2483,7 @@ async function handleAppWechatLogin(req: IncomingMessage, res: ServerResponse, r
     }
     appWechatLoginLimiter.clear(ip);
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name } }));
+    res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: accountUserView(user) }));
     return;
   }
   // 新用户 → 不静默建号，返回 pendingToken 由 App 确认
@@ -2505,6 +2531,8 @@ async function handleAppWechatConfirm(req: IncomingMessage, res: ServerResponse,
     user = pending.app
       ? await runtime.store.createWechatAppUser(name, pending.openid, pending.unionid, pending.nickname, pending.avatar)
       : await runtime.store.createWechatUser(name, pending.openid, pending.unionid, pending.nickname, pending.avatar);
+    await runtime.store.setDisplayName(user.id, sanitizeExternalName(pending.nickname) ?? defaultDisplayName(user.id));
+    user = (await runtime.store.getUserById(user.id)) ?? user;
     const trialDays = runtime.config.billing?.trialDays ?? BILLING_DEFAULTS.trialDays;
     const now = Date.now();
     await runtime.store.startTrial(user.id, now, now + trialDays * 24 * 3600 * 1000);
@@ -2521,7 +2549,7 @@ async function handleAppWechatConfirm(req: IncomingMessage, res: ServerResponse,
     return;
   }
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name } }));
+  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: accountUserView(user) }));
 }
 
 /** 扫码路径第 1 步：302 到 qrconnect（网站应用），回调 /api/app/wechat/callback。 */
@@ -2616,7 +2644,7 @@ async function handleAppWechatHandoff(req: IncomingMessage, res: ServerResponse,
   }
   const user = await runtime.store.getUserById(h.userId);
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: h.userId, name: user?.name ?? "" } }));
+  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: user === null ? { id: h.userId, name: "" } : accountUserView(user) }));
 }
 
 /** SDK 绑定：已登录 + 移动应用 code → 越权检测 → 绑定 wxapp_openid。 */
@@ -2800,7 +2828,7 @@ async function handleLogin(req: IncomingMessage, res: ServerResponse, runtime: H
               accessToken: tokens.accessToken,
               refreshToken: tokens.refreshToken,
               mustChangePassword: user.mustChange === 1,
-              user: { id: user.id, name: user.name },
+              user: accountUserView(user),
             }),
           );
           return;
@@ -2824,7 +2852,7 @@ async function handleLogin(req: IncomingMessage, res: ServerResponse, runtime: H
           accessToken: result.tokens.accessToken,
           refreshToken: result.tokens.refreshToken,
           mustChangePassword: result.mustChangePassword,
-          user: { id: user?.id, name: user?.name },
+          user: user === null ? { id: undefined, name: undefined } : accountUserView(user),
         }),
       );
       return;
@@ -2894,6 +2922,7 @@ async function handleAccountRegister(req: IncomingMessage, res: ServerResponse, 
     await runtime.store.setAccountStatus(user.id, "pending");
     if (channel === "email") await runtime.store.setEmail(user.id, identifier);
     else await runtime.store.setPhone(user.id, identifier);
+    await runtime.store.setDisplayName(user.id, defaultDisplayName(user.id, bodyLang(body)));
   }
 
   const r =
@@ -2995,7 +3024,7 @@ async function handleAccountVerify(req: IncomingMessage, res: ServerResponse, ru
   }
   const domain = cookieDomain(req, runtime);
   res.writeHead(200, { "content-type": "application/json", "set-cookie": [sessionCookie(tokens.accessToken, domain), refreshCookie(tokens.refreshToken, domain)] });
-  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: { id: user.id, name: user.name } }));
+  res.end(JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, user: accountUserView(user) }));
 }
 
 async function handleRefresh(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
@@ -5491,6 +5520,7 @@ async function handleAccountInfo(req: IncomingMessage, res: ServerResponse, runt
   res.end(
     JSON.stringify({
       name: user.name,
+      displayName: effectiveDisplayName(user),
       role: user.role,
       email: user.email,
       emailVerified: user.emailVerified === 1,
@@ -5506,6 +5536,30 @@ async function handleAccountInfo(req: IncomingMessage, res: ServerResponse, runt
       planId: sub?.planId ?? null,
     }),
   );
+}
+
+/** 修改当前账号展示名（PATCH /api/account）。 */
+async function handleUpdateDisplayName(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
+  const auth = authenticate(req, runtime);
+  if (auth === null) {
+    writeError(res, 401, "UNAUTHORIZED", "missing or invalid session");
+    return;
+  }
+  const body = await readJsonBody(req);
+  const displayName = validateDisplayName(body?.displayName);
+  if (displayName === null) {
+    writeError(res, 400, "BAD_REQUEST", "invalid displayName (1-32 visible chars, no control chars)");
+    return;
+  }
+  const user = await runtime.store.getUserById(auth.userId);
+  if (user === null) {
+    writeError(res, 404, "NOT_FOUND", "user not found");
+    return;
+  }
+  await runtime.store.setDisplayName(user.id, displayName);
+  await runtime.store.recordAudit(user.id, "account.display_name.set", { from: user.displayName, to: displayName }, clientIp(req, runtime));
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ ok: true, displayName }));
 }
 
 /** 自助删除账号（R7）：密码二次确认 → 断隧道 → 墓碑化。 */

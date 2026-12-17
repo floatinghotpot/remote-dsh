@@ -33,6 +33,7 @@ export function mapUser(row: Record<string, unknown>): UserRow {
   return {
     id: Number(row.id),
     name: String(row.name),
+    displayName: row.display_name === null || row.display_name === undefined ? null : String(row.display_name),
     passwordHash: String(row.password_hash),
     ver: Number(row.ver),
     createdAt: String(row.created_at),

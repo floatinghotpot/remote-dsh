@@ -22,6 +22,7 @@ import { defaultPortalDir } from "./portal.ts";
 import { backupNow, pruneBackups } from "./backup.ts";
 import { loadHostCookieSigner } from "./hostcookie.ts";
 import { loadKek } from "./crypto-upstream-keys.ts";
+import { backfillDisplayNames } from "./display-name.ts";
 
 /**
  * Q9：用户缓存同步失效——包装用户写方法，写后回读最新 UserRow 写回缓存。
@@ -32,6 +33,7 @@ function wrapUserMutations(store: HubStore, cache: Map<number, UserRow>, closeUs
   const MUTATE: Array<keyof HubStore> = [
     "setPassword", "bumpVersion", "setAccountStatus", "deleteAccount", "removeUser",
     "setTotpSecret", "clearTotpSecret", "setRole", "lockAccount", "unlockAccount",
+    "setDisplayName",
     "setEmail", "setPhone", "bindWechat", "bindWechatApp", "bindApple",
     "clearWechat", "clearEmail", "clearPhone", "clearApple", "setPlan", "setFreeSince",
     "setEmailVerified", "setPhoneVerified",
@@ -134,6 +136,13 @@ export async function serveHub(opts: HubServeOptions): Promise<void> {
     store = createSqliteStore(db);
     lookupUser = (id) => db!.getUserById(id);
     dbLabel = config.dbPath;
+  }
+
+  // 账号展示名存量回填（一次性；meta 标记防重跑），在开始服务前完成。
+  try {
+    await backfillDisplayNames(store);
+  } catch (err) {
+    console.error("[hub] display_name backfill failed:", err instanceof Error ? err.message : err);
   }
 
   // ---- 定时任务（异步 store）----

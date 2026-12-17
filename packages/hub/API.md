@@ -22,7 +22,7 @@
 ### POST /api/auth/verify —— 验证并激活
 请求：`{ "channel", "identifier", "code" }`
 - 校验码（一次性、10 分钟、attempts≤5）；成功 → `account_status=active` + `plan_status=trial` + `trial_started_at=now` + `plan_expires_at=now+3d`，自动登录。
-响应：`200 { "accessToken", "refreshToken", "user": { "id", "name" } }`
+响应：`200 { "accessToken", "refreshToken", "user": { "id", "name", "displayName" } }`
 错误：`400 BAD_CODE` / `429 RATE_LIMITED`
 
 ## 2. 手机号管理（S1，`config.sms` 关闭时整体 400 `SMS_DISABLED`）
@@ -159,9 +159,14 @@ portal 后台充值页据此渲染档位（不再前端写死；与 `/api/billin
 
 ## 4. 账号信息与删除（S2，R7）
 
+> **账号展示名（displayName，2026-12-17）**：`name` 仍是唯一登录标识、不可改；`displayName` 是展示名（可重名、可改）。所有返回 `user` 的登录/验证接口都带 `displayName`，值为**有效展示名**（`display_name` 非空取它，否则回退 `name`）。新账号初始展示名：邮箱 / 手机注册为本地化占位名（如「鲸语通用户{id}」/ `WhaleLink User {id}`）；微信 / Apple 自动建号优先昵称 / 姓名，否则占位名；管理台 / CLI 建号回退 `name`。
+
 ### GET /api/account —— 当前账号信息（绑定状态）
-认证：需要。响应：`{ "name", "role", "email": string|null, "emailVerified": bool, "phone": string|null, "phoneVerified": bool, "totpEnabled": bool, "wechatBound": bool, "wechatNickname": string|null, "appleBound": bool, "smsEnabled": bool, "planStatus": string|null, "planExpiresAt": number|null, "planId": string|null }`
+认证：需要。响应：`{ "name", "displayName", "role", "email": string|null, "emailVerified": bool, "phone": string|null, "phoneVerified": bool, "totpEnabled": bool, "wechatBound": bool, "wechatNickname": string|null, "appleBound": bool, "smsEnabled": bool, "planStatus": string|null, "planExpiresAt": number|null, "planId": string|null }`
 （email/phone 为完整值，客户端自行脱敏显示；`smsEnabled` = `config.sms` 是否配置，供前端隐藏手机号入口；`role` = `user | readonly | operator | admin`，见 §10。）
+
+### PATCH /api/account —— 修改展示名
+认证：需要。请求 `{ "displayName": string }`（trim 后 1–32 个用户可见字符，禁止纯空白 / 换行 / 控制字符；不要求唯一）。响应：`{ "ok": true, "displayName": string }`。校验失败 `400 BAD_REQUEST`。
 
 ### DELETE /api/account —— 自助删除
 认证：需要。请求 `{ "password" }`（二次确认）。行为：立即断全部隧道 + 删个人数据（邮箱/手机号/hosts/隧道/refresh/join/共享/审计），`payments`+`orders` 保留脱敏账务字段（金额/时间/渠道单号）；审计留痕。
@@ -263,19 +268,19 @@ JSAPI 支付需用户 openid（公众号 OAuth2）。门户在微信内浏览器
 
 ### GET /api/admin/users/{id} —— 用户详情
 
-管理面认证。→ `{ "user": {...}, ... }`（含订阅、主机、用量摘要）；不存在 404。
+管理面认证。→ `{ "user": {...}, ... }`（含订阅、主机、用量摘要；`user` 含 `displayName`（有效展示名）与 `name`）；不存在 404。
 
 ### GET /api/admin/users?q=&limit=&offset=
 分页 + 模糊搜索（name/email/phone）。响应 `{ "users": [{ ...UserRow, hostCount }], "total" }`；`limit` 默认 50、上限 200。
 
 ### POST /api/admin/users/{id}/{action}
-`action` ∈ `ban | unban | reset-password | unlock | reset-2fa | plan | set-role | delete | grant-trial | grant-subscription`
+`action` ∈ `ban | unban | reset-password | unlock | reset-2fa | plan | set-role | set-display-name | delete | grant-trial | grant-subscription`
 - 均需 `reason`。
 - `grant-trial`：`{ days: number(1..3650), reason }` → 写 `trial`，到期 = `max(now, 当前到期) + days`；若账号已有有效订阅 → `409 CONFLICT`。RBAC：`operator`。
 - `grant-subscription`：`{ planId: string, days?: number, expiresAtMs?: number, amountCny?: number(默认 0), reason }`（`days` 与 `expiresAtMs` 二选一）→ 建订单(paid/manual) + **停用旧有效订阅** + 建新订阅 + `subscribed`。`planId` 必须在 `billing.plans`。RBAC：`admin`。
 - `plan`（收紧）：`planStatus` ∈ internal/subscribed/grace/free/trial + 可选 `expiresAtMs`；`subscribed` 必须已有有效订阅（否则 `400`）；`internal` 不得携带 `expiresAtMs`（否则 `400`，永久）；`null` **拒绝**（要清空计费用 `free`）。
-- 其余：`reset-password` 另需 `password`（≥8 位）；`set-role` 另需 `role`（user/readonly/operator/admin）。
-- RBAC：`operator` 可 ban/unban/reset-password/unlock/reset-2fa/plan/grant-trial；`admin` 可 set-role/delete/grant-subscription。
+- 其余：`reset-password` 另需 `password`（≥8 位）；`set-role` 另需 `role`（user/readonly/operator/admin）；`set-display-name` 另需 `displayName`（校验同 PATCH /api/account）。
+- RBAC：`operator` 可 ban/unban/reset-password/unlock/reset-2fa/plan/grant-trial/set-display-name；`admin` 可 set-role/delete/grant-subscription。
 - **自我保护**：不能删除自己 / 修改自己角色 / 移除自己（`403 FORBIDDEN`）。
 
 ### POST /api/admin/users —— 管理台建号
@@ -851,12 +856,12 @@ key 条目字段：`{ id, name, hostId, tokenHead4, tokenTail4, status, spentMic
 
 ## 24. App 第三方登录（/api/app/*）
 
-> 客户端走原生 SDK 取凭据后调用；会话形状与 `/api/auth/login` 一致（`accessToken` / `refreshToken`），另带 `user: { id, name }`。
+> 客户端走原生 SDK 取凭据后调用；会话形状与 `/api/auth/login` 一致（`accessToken` / `refreshToken`），另带 `user: { id, name, displayName }`。
 
 ### POST /api/app/apple/login —— Apple 登录
 
 请求 `{ "identity_token", "nonce", "authorization_code"?, "full_name"? }`（前两者必填，否则 400 `BAD_REQUEST`）。
-成功 → `{ "accessToken", "refreshToken", "user": { "id", "name" } }`。
+成功 → `{ "accessToken", "refreshToken", "user": { "id", "name", "displayName" } }`。
 错误：401 `APPLE_IDENTITY_INVALID` / `APPLE_CODE_FAILED`；403 `FORBIDDEN`（账号非 active）；429 `RATE_LIMITED`；503 `APPLE_KEY_ERROR`；未配置时 404 `APPLE_LOGIN_DISABLED`（`/api/capabilities` 的 `appleLoginEnabled` 为 false）。
 
 ### POST /api/app/apple/bind —— 绑定 Apple 到当前账号
@@ -907,7 +912,7 @@ key 条目字段：`{ id, name, hostId, tokenHead4, tokenTail4, status, spentMic
 
 未认证。请求 `{ "identifier" | "name", "password" }`。
 
-- 成功 → `{ "accessToken", "refreshToken", "mustChangePassword", "user": { "id", "name" } }` + 会话/续期 cookie。
+- 成功 → `{ "accessToken", "refreshToken", "mustChangePassword", "user": { "id", "name", "displayName" } }` + 会话/续期 cookie。
 - 需 2FA → `{ "requiresTotp": true, "pendingToken", "name" }`。
 - 错误：400 `BAD_REQUEST`、401 `BAD_CREDENTIALS`、423 `ACCOUNT_LOCKED`、429 `RATE_LIMITED`。
 - 可信设备 cookie `rdsh_trusted` 有效期内直接签发会话（跳过 TOTP）。

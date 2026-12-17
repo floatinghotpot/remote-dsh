@@ -61,6 +61,7 @@ export function users(pool: Pool): Pick<
   | "clearPhone"
   | "setAccountStatus"
   | "setRole"
+  | "setDisplayName"
   | "startTrial"
   | "setPlan"
   | "setFreeSince"
@@ -401,6 +402,10 @@ export function users(pool: Pool): Pick<
     /** 设置角色（user | readonly | operator | admin）。 */
     setRole: async (id: number, role: string): Promise<void> => {
       await txDb(pool).query("UPDATE users SET role = $1 WHERE id = $2", [role, id]);
+    },
+
+    setDisplayName: async (id: number, displayName: string): Promise<void> => {
+      await txDb(pool).query("UPDATE users SET display_name = $1 WHERE id = $2", [displayName, id]);
     },
 
     /** 进入试用：plan_status=trial + 起止时间。 */

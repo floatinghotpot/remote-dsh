@@ -12,6 +12,7 @@ import { hashPassword } from "./auth.ts";
 import { randomToken, sha256 } from "./jwt.ts";
 import { randomUUID } from "node:crypto";
 import { isRegion } from "./regions.ts";
+import { validateDisplayName } from "./display-name.ts";
 
 /** 管理面三档角色（req R1）。 */
 export const ADMIN_ROLES = ["readonly", "operator", "admin"] as const;
@@ -415,6 +416,17 @@ export async function setUserRole(store: HubStore, ctx: AdminCtx, userId: number
   if (user === null) throw new AdminError("NOT_FOUND", "user not found");
   await store.setRole(userId, role);
   await audit(store, ctx, userId, "admin.set-role", { name: user.name, from: user.role, to: role }, reason);
+}
+
+/** 管理台代改展示名（operator 及以上；需 reason；不碰 name）。 */
+export async function setDisplayName(store: HubStore, ctx: AdminCtx, userId: number, displayName: string, reason: string): Promise<void> {
+  assertRole(ctx, "operator");
+  const value = validateDisplayName(displayName);
+  if (value === null) throw new AdminError("BAD_REQUEST", "invalid displayName");
+  const user = await store.getUserById(userId);
+  if (user === null) throw new AdminError("NOT_FOUND", "user not found");
+  await store.setDisplayName(userId, value);
+  await audit(store, ctx, userId, "admin.user.display-name.set", { name: user.name, from: user.displayName, to: value }, reason);
 }
 
 /** 移除管理员 = 降级为普通用户（admin only）。 */

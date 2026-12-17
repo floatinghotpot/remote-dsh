@@ -174,15 +174,26 @@ function Shell({ title, children }: { title?: string; children: React.ReactNode 
   );
 }
 
-/** 登录后应用壳：顶栏（用户名·角色 | 语言·齿轮·登出）+ 标签（我的主机/添加主机/管理后台）。 */
+type ShellMe = { name: string; displayName: string; role: string };
+/** 账号信息变更通知（当前只有展示名修改）：AppShell 据此即时刷新顶栏。 */
+const shellMeListeners = new Set<(me: ShellMe) => void>();
+/** 展示名修改版本号：AppShell 的初始探测回包若晚于一次改名，应丢弃旧值（防回跳）。 */
+let shellMeVersion = 0;
+
+/** 登录后应用壳：顶栏（展示名·角色 | 语言·齿轮·登出）+ 标签（我的主机/添加主机/管理后台）。 */
 function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const { t } = useT();
   const full = useRoute();
   const rel = full.startsWith(BASE) ? full.slice(BASE.length) : "/";
-  const [me, setMe] = useState<{ name: string; role: string } | null>(null);
+  const [me, setMe] = useState<ShellMe | null>(null);
   useEffect(() => {
+    let alive = true;
+    const versionAtFetch = shellMeVersion;
+    const update = (m: ShellMe): void => { if (alive) setMe(m); };
+    shellMeListeners.add(update);
     // probe：尽力而为取用户名/角色，不触发 401 跳登录（页面自身的鉴权调用负责处理）
-    void api.accountInfo({ probe: true }).then((a) => setMe({ name: a.name, role: a.role })).catch(() => undefined);
+    void api.accountInfo({ probe: true }).then((a) => { if (alive && shellMeVersion === versionAtFetch) setMe({ name: a.name, displayName: a.displayName, role: a.role }); }).catch(() => undefined);
+    return () => { alive = false; shellMeListeners.delete(update); };
   }, []);
   const tabs = [
     { p: "/hosts", label: t("我的主机") },
@@ -201,7 +212,7 @@ function AppShell({ children }: { children: React.ReactNode }): React.JSX.Elemen
   return (
     <div style={{ maxWidth: 720, margin: "16px auto 32px", padding: "0 16px", fontFamily: "system-ui, sans-serif" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-        <span style={{ fontSize: 14, fontWeight: 600 }}>{me === null ? "" : `${me.name} · ${adminRoleLabel(t, me.role)}`}</span>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>{me === null ? "" : `${me.displayName} · ${adminRoleLabel(t, me.role)}`}</span>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <LangToggle />
           <button onClick={logoutAll} style={btnStyle()}>{t("登出")}</button>
@@ -1141,6 +1152,10 @@ function AccountPage(): React.JSX.Element {
   const [customerServiceUrl, setCustomerServiceUrl] = useState<string | undefined>(undefined);
   const [wechatEnabled, setWechatEnabled] = useState(false);
   const { err, run } = useError();
+  const [nameOpen, setNameOpen] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [nameSaving, setNameSaving] = useState(false);
+  const [nameError, setNameError] = useState("");
   useEffect(() => {
     void run(async () => {
       // 计划表用于把 planId 映射到档位（vipTier）—— 失败不影响本页其余内容。
@@ -1157,10 +1172,55 @@ function AccountPage(): React.JSX.Element {
   useEffect(() => {
     void api.capabilities().then((c) => { setCustomerServiceUrl(c.site?.customerServiceUrl); if (c.wechatLoginEnabled === true) setWechatEnabled(true); }).catch(() => undefined);
   }, []);
+  const openNameEdit = (): void => {
+    if (info === null) return;
+    setNameDraft(info.displayName);
+    setNameError("");
+    setNameOpen(true);
+  };
+  const saveDisplayName = (): void => {
+    if (nameSaving) return;
+    const value = nameDraft.trim();
+    if (value === "") {
+      setNameError(t("显示名不能为空", { en: "Display name cannot be empty" }));
+      return;
+    }
+    if (/[\u0000-\u001F\u007F-\u009F]/.test(value)) {
+      setNameError(t("显示名不能包含换行或控制字符", { en: "Display name cannot contain newlines or control characters" }));
+      return;
+    }
+    const graphemeCount = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)).length;
+    if (graphemeCount > 32) {
+      setNameError(t("显示名最多 32 个字符", { en: "Display name can be at most 32 characters" }));
+      return;
+    }
+    setNameSaving(true);
+    setNameError("");
+    void (async () => {
+      try {
+        const res = await api.updateDisplayName(value);
+        setInfo((prev) => (prev === null ? prev : { ...prev, displayName: res.displayName }));
+        if (info !== null) {
+          shellMeVersion += 1;
+          for (const l of shellMeListeners) l({ name: info.name, displayName: res.displayName, role: info.role });
+        }
+        setNameOpen(false);
+      } catch (e) {
+        setNameError(e instanceof Error ? e.message : t("保存失败", { en: "Save failed" }));
+      } finally {
+        setNameSaving(false);
+      }
+    })();
+  };
   return (
     <Shell title={t("账户与安全")}>
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
       <CurrentPlanCard sub={sub} plans={plans} compact onClick={() => navigate("/billing")} />
+      <SettingRow
+        label={t("显示名", { en: "Display name" })}
+        desc={info?.displayName ?? "—"}
+        onClick={openNameEdit}
+      />
       <SettingRow
         label={t("邮箱")}
         desc={info?.emailVerified === true ? t("已绑定 {x}", { params: { x: maskEmail(info.email ?? "") } }) : t("绑定邮箱后可自助找回密码")}
@@ -1198,6 +1258,27 @@ function AccountPage(): React.JSX.Element {
         <SettingLink label={t("微信客服")} desc={t("遇到问题？联系在线客服")} href={customerServiceUrl} />
       ) : null}
       <SettingRow label={t("删除账号")} desc={t("立即断开全部主机并清除个人数据，不可恢复")} danger onClick={() => navigate("/settings/danger")} />
+      {nameOpen && (
+        <div style={{ position: "fixed", inset: 0, background: "var(--rdsh-scrim)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, boxSizing: "border-box" }} onClick={() => { if (!nameSaving) setNameOpen(false); }}>
+          <div role="dialog" aria-modal="true" aria-label={t("修改显示名", { en: "Edit display name" })} style={{ background: "var(--rdsh-bg-surface)", borderRadius: 12, padding: 20, width: 400, maxWidth: "100%" }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: "0 0 12px", fontSize: 16 }}>{t("修改显示名", { en: "Edit display name" })}</h3>
+            <label style={{ display: "block", fontSize: 12, color: "var(--rdsh-fg-muted)", marginBottom: 4 }}>{t("显示名", { en: "Display name" })}</label>
+            <input
+              value={nameDraft}
+              onChange={(e) => { setNameDraft(e.target.value); if (nameError !== "") setNameError(""); }}
+              autoFocus
+              disabled={nameSaving}
+              style={{ width: "100%", padding: "8px 10px", boxSizing: "border-box" }}
+            />
+            <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "6px 0 0" }}>{t("1–32 个字符，不能为空白", { en: "1–32 characters, cannot be blank" })}</p>
+            {nameError !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 12, margin: "6px 0 0" }}>{nameError}</p>}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 14 }}>
+              <button onClick={() => setNameOpen(false)} disabled={nameSaving} style={btnStyle("ghost")}>{t("取消")}</button>
+              <button onClick={saveDisplayName} disabled={nameSaving} style={btnStyle()}>{t("保存", { en: "Save" })}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </Shell>
   );
 }
@@ -3079,8 +3160,8 @@ function AdminUserDetail({ userId }: { userId: number }): React.JSX.Element {
   return (
     <div>
       <button onClick={() => navigate("/admin/users")} style={adminBtnStyle("ghost")}>{t("← 返回用户列表")}</button>
-      <h2 style={{ fontSize: 18, margin: "10px 0 4px" }}>{u.name}</h2>
-      <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "0 0 8px" }}>{t("ID")} {u.id} · {adminRoleLabel(t, u.role)} · {t(accountStatusLabelKey(u.accountStatus))}</p>
+      <h2 style={{ fontSize: 18, margin: "10px 0 4px" }}>{u.displayName}</h2>
+      <p style={{ fontSize: 12, color: "var(--rdsh-fg-muted)", margin: "0 0 8px" }}>{t("用户名")} {u.name} · {t("ID")} {u.id} · {adminRoleLabel(t, u.role)} · {t(accountStatusLabelKey(u.accountStatus))}</p>
 
       {section(t("账号信息"))}
       <table className="admintbl" style={adminTableStyle()}>
@@ -4671,7 +4752,7 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
       confirmText,
       submit: (reason, values) =>
         adminApi
-          .userAction(u.id, action, { reason, ...(action === "reset-password" ? { password: values.password ?? "" } : {}), ...(action === "set-role" ? { role: values.role ?? "" } : {}) })
+          .userAction(u.id, action, { reason, ...(action === "reset-password" ? { password: values.password ?? "" } : {}), ...(action === "set-role" ? { role: values.role ?? "" } : {}), ...(action === "set-display-name" ? { displayName: values.displayName ?? "" } : {}) })
           .then(() => {
             setMsg("ok");
             setDialog(null);
@@ -4778,7 +4859,12 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
         <tbody>
           {list.map((u) => (
             <tr key={u.id} style={{ borderBottom: "1px solid var(--rdsh-bg-subtle)" }}>
-              {adminTd(t("用户"), u.name)}
+              {adminTd(t("用户"), (
+                <span>
+                  <span style={{ display: "block" }}>{u.displayName}</span>
+                  <span style={{ display: "block", fontSize: 12, color: "var(--rdsh-fg-muted)" }}>{u.name}</span>
+                </span>
+              ))}
               {adminTd(t("角色"), <span style={{ color: "var(--rdsh-fg-muted)" }}>{adminRoleLabel(t, u.role)}</span>)}
               {adminTd(t("状态"), statusCell(u))}
               {adminTd(t("主机"), u.hostCount)}
@@ -4802,6 +4888,7 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
                       {isAdmin && <button style={menuItemStyle()} onClick={() => { setMenuUserId(null); grantSubscription(u); }}>{t("赠送订阅")}</button>}
                       {isWrite && <button style={menuItemStyle(true)} onClick={() => { setMenuUserId(null); grantUnlimited(u); }}>{t("永久无限")}</button>}
                       {isAdmin && <button style={menuItemStyle()} onClick={() => { setMenuUserId(null); open(u, t("改角色"), "set-role", [{ key: "role", label: t("角色"), value: u.role, options: [{ value: "user", label: t("普通用户") }, { value: "readonly", label: t("只读") }, { value: "operator", label: t("运营") }, { value: "admin", label: t("管理员", { en: "Admin" }) }] }]); }}>{t("改角色")}</button>}
+                      {isWrite && <button style={menuItemStyle()} onClick={() => { setMenuUserId(null); open(u, t("修改显示名", { en: "Edit display name" }), "set-display-name", [{ key: "displayName", label: t("显示名", { en: "Display name" }), value: u.displayName }]); }}>{t("修改显示名", { en: "Edit display name" })}</button>}
                       {isAdmin && <button style={menuItemStyle(true)} onClick={() => { setMenuUserId(null); open(u, t("删除"), "delete", [], true, u.name); }}>{t("删除")}</button>}
                     </div>
                   )}

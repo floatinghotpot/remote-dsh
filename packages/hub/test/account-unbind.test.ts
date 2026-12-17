@@ -8,7 +8,7 @@ import type { UserRow } from "../src/db.ts";
 
 function user(overrides: Partial<UserRow> = {}): UserRow {
   return {
-    id: 1, name: "u1", passwordHash: "scrypt:1:1:1:a:b", ver: 1, createdAt: "x", mustChange: 0,
+    id: 1, name: "u1", displayName: null, passwordHash: "scrypt:1:1:1:a:b", ver: 1, createdAt: "x", mustChange: 0,
     email: null, emailVerified: 0, totpSecret: null, failedAttempts: 0, lockedUntil: null,
     phone: null, phoneVerified: 0, accountStatus: "active", role: "user",
     planStatus: null, planExpiresAt: null, trialStartedAt: null, freeSinceAt: null, lastLoginAt: null,

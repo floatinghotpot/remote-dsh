@@ -13,6 +13,8 @@ import { dirname } from "node:path";
 export interface UserRow {
   id: number;
   name: string;
+  /** 展示名（可重名、可改；null = 未设置，运行时回退 name） */
+  displayName: string | null;
   passwordHash: string;
   /** 改密/吊销时 +1：JWT 内嵌 ver，校验时对比 → 即时失效 */
   ver: number;
@@ -616,6 +618,7 @@ export class HubDb {
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY,
         name TEXT UNIQUE NOT NULL,
+        display_name TEXT,
         password_hash TEXT NOT NULL,
         ver INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
@@ -1191,6 +1194,7 @@ export class HubDb {
       (this.db.prepare("PRAGMA table_info(users)").all() as unknown as Array<{ name: string }>).map((c) => c.name),
     );
     const addCols: Array<[string, string]> = [
+      ["display_name", "display_name TEXT"],
       ["email", "email TEXT"],
       ["email_verified", "email_verified INTEGER NOT NULL DEFAULT 0"],
       ["totp_secret", "totp_secret TEXT"],
@@ -1351,6 +1355,7 @@ export class HubDb {
     return {
       id: Number(row.id),
       name: String(row.name),
+      displayName: row.display_name === null || row.display_name === undefined ? null : String(row.display_name),
       passwordHash: String(row.password_hash),
       ver: Number(row.ver),
       createdAt: String(row.created_at),
@@ -2884,6 +2889,11 @@ export class HubDb {
   /** 设置角色（user | readonly | operator | admin）。 */
   setRole(id: number, role: string): void {
     this.db.prepare("UPDATE users SET role = ? WHERE id = ?").run(role, id);
+  }
+
+  /** 设置展示名（可重名、可改；调用方负责校验非空）。 */
+  setDisplayName(id: number, displayName: string): void {
+    this.db.prepare("UPDATE users SET display_name = ? WHERE id = ?").run(displayName, id);
   }
 
   /** 进入试用：plan_status=trial + 起止时间。 */
