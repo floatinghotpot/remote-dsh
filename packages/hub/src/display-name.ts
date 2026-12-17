@@ -21,8 +21,13 @@ function graphemes(s: string): string[] {
 }
 
 /** 有效展示名：displayName 非空则取它，否则回退 name。 */
+export function effectiveName(displayName: string | null | undefined, name: string): string {
+  return displayName !== null && displayName !== undefined && displayName !== "" ? displayName : name;
+}
+
+/** 有效展示名：displayName 非空则取它，否则回退 name。 */
 export function effectiveDisplayName(u: UserRow): string {
-  return u.displayName !== null && u.displayName !== "" ? u.displayName : u.name;
+  return effectiveName(u.displayName, u.name);
 }
 
 /** 外部昵称/姓名规范化：trim；空或含控制字符 → null；超长按 grapheme 截断。 */

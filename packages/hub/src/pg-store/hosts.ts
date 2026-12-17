@@ -206,10 +206,10 @@ export function hosts(
       return rows.map((r) => mapHost(r));
     },
 
-    async shareHost(hostId: string, userId: number, role: string, now = new Date().toISOString()): Promise<void> {
+    async shareHost(hostId: string, userId: number, role: string, viaIdentifier: string | null = null, now = new Date().toISOString()): Promise<void> {
       await txDb(pool).query(
-        "INSERT INTO host_share (host_id, user_id, role, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (host_id, user_id) DO UPDATE SET role = excluded.role, created_at = excluded.created_at",
-        [hostId, userId, role, now],
+        "INSERT INTO host_share (host_id, user_id, role, created_at, via_identifier) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (host_id, user_id) DO UPDATE SET role = excluded.role, via_identifier = excluded.via_identifier, created_at = excluded.created_at",
+        [hostId, userId, role, now, viaIdentifier],
       );
     },
 
@@ -224,16 +224,20 @@ export function hosts(
     },
 
     /** host 的共享成员列表（join users 取 name）。 */
-    async listShares(hostId: string): Promise<Array<{ userId: number; name: string; role: string; createdAt: string }>> {
+    async listShares(hostId: string): Promise<Array<{ userId: number; name: string; displayName: string | null; viaIdentifier: string | null; email: string | null; phone: string | null; role: string; createdAt: string }>> {
       const rows = (
         await q(txDb(pool),
-          "SELECT s.user_id, s.role, s.created_at, u.name FROM host_share s JOIN users u ON u.id = s.user_id WHERE s.host_id = $1 ORDER BY s.created_at",
+          "SELECT s.user_id, s.role, s.created_at, s.via_identifier, u.name, u.display_name, u.email, u.phone FROM host_share s JOIN users u ON u.id = s.user_id WHERE s.host_id = $1 ORDER BY s.created_at",
           [hostId],
         )
       ).rows;
       return rows.map((r) => ({
         userId: Number(r.user_id),
         name: String(r.name),
+        displayName: r.display_name === null || r.display_name === undefined ? null : String(r.display_name),
+        viaIdentifier: r.via_identifier === null || r.via_identifier === undefined ? null : String(r.via_identifier),
+        email: r.email === null || r.email === undefined ? null : String(r.email),
+        phone: r.phone === null || r.phone === undefined ? null : String(r.phone),
         role: String(r.role),
         createdAt: String(r.created_at),
       }));

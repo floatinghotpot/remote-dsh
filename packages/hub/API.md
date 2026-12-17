@@ -769,8 +769,8 @@ key 条目字段：`{ id, name, hostId, tokenHead4, tokenTail4, status, spentMic
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/hosts/{id}/share` | `{ "name": "<对方用户名>" }` → `{ "ok": true }`；用户不存在 400 `BAD_REQUEST` |
-| GET | `/api/hosts/{id}/share` | → `{ "shares": [ { "userId", "name", "role" } ] }` |
+| POST | `/api/hosts/{id}/share` | 请求体 `{ "identifier": "<用户名 / 邮箱 / 手机号>" }`（旧字段 `name` 仍接受，二者互斥）→ `{ "ok": true }`；找不到 400 `SHARE_TARGET_NOT_FOUND`；命中多个账号 400 `SHARE_TARGET_AMBIGUOUS`；失败尝试过多 429 `RATE_LIMITED` |
+| GET | `/api/hosts/{id}/share` | → `{ "shares": [ { "userId", "name", "displayName", "identifier", "role" } ] }`（`name` 为用户名；`displayName` 有效展示名；`identifier` 括号内唯一标识，旧记录回退 `name`） |
 | DELETE | `/api/hosts/{id}/share/{userId}` | → `{ "ok": true }` |
 
 ### POST /api/hosts/self/meta —— 主机上报类型与版本（2026-11-06，63-bind-agent-box）

@@ -139,7 +139,13 @@ export function mapBindSession(row: Record<string, unknown>): BindSessionRow {
 }
 
 export function mapHostShare(row: Record<string, unknown>): HostShareRow {
-  return { hostId: String(row.host_id), userId: Number(row.user_id), role: String(row.role), createdAt: String(row.created_at) };
+  return {
+    hostId: String(row.host_id),
+    userId: Number(row.user_id),
+    role: String(row.role),
+    viaIdentifier: row.via_identifier === null || row.via_identifier === undefined ? null : String(row.via_identifier),
+    createdAt: String(row.created_at),
+  };
 }
 
 export function mapAudit(row: Record<string, unknown>): AuditEventRow {

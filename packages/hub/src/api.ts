@@ -17,7 +17,7 @@ import type { TunnelRegistry, TunnelTimings } from "./tunnel.ts";
 import type { UsageAccumulator } from "./relay-usage.ts";
 import type { PresenceDirectory } from "./presence.ts";
 import type { HubStore } from "./store.ts";
-import { defaultDisplayName, effectiveDisplayName, sanitizeExternalName, validateDisplayName } from "./display-name.ts";
+import { defaultDisplayName, effectiveDisplayName, effectiveName, sanitizeExternalName, validateDisplayName } from "./display-name.ts";
 import type { Pool } from "pg";
 import type { HubMetrics } from "./metrics.ts";
 import type { EventHub } from "./events.ts";
@@ -3598,6 +3598,8 @@ const selfRevokeRate = new Map<string, { count: number; windowStart: number }>()
 const registerRate = new Map<string, { count: number; windowStart: number }>();
 const accountRegisterRate = new Map<string, { count: number; windowStart: number }>();
 const wechatTrialRate = new Map<string, { count: number; windowStart: number }>();
+/** 共享添加失败限流（按用户）：10 次失败锁 10 分钟，防批量探测邮箱 / 手机号是否注册。 */
+const shareAddFailLimiter = createLoginLimiter(10, 10 * 60 * 1000);
 
 async function handleRenameHost(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime, hostId: string): Promise<void> {
   const auth = authenticate(req, runtime);
@@ -4344,6 +4346,50 @@ async function resolveLoginName(store: HubStore, identifier: string): Promise<st
   const phone = normalizeCnPhone(identifier);
   if (phone !== null) return (await store.getUserByPhone(phone))?.name ?? null;
   return identifier;
+}
+
+/** 共享手机号规范化：去空格 / 连字符；支持 11 位或带 +86 前缀 → +86 + 11 位；否则 null。 */
+function normalizeSharePhone(s: string): string | null {
+  const p = s.trim().replace(/[\s-]/g, "");
+  const m = /^(?:\+?86)?(1[3-9]\d{9})$/.exec(p);
+  return m === null ? null : `+86${m[1]!}`;
+}
+
+/**
+ * 共享目标解析：候选集 = name 精确 / email 规范化 / phone 规范化的并集（按用户去重）。
+ * 0 个 → not_found；>1 个 → ambiguous；恰好 1 个 → 返回 userId + 规范化后的指定标识。
+ */
+async function resolveShareTarget(store: HubStore, raw: string): Promise<{ userId: number; viaIdentifier: string } | "not_found" | "ambiguous"> {
+  const input = raw.trim();
+  if (input === "" || input.length > 254) return "not_found";
+  const ids = new Set<number>();
+  const add = (u: UserRow | null): void => { if (u !== null) ids.add(u.id); };
+  add(await store.getUserByName(input));
+  const email = normalizeEmailStr(input);
+  if (email !== null) add(await store.getUserByEmail(email));
+  const phone = normalizeSharePhone(input);
+  if (phone !== null) add(await store.getUserByPhone(phone));
+  if (ids.size === 0) return "not_found";
+  if (ids.size > 1) return "ambiguous";
+  const userId = [...ids][0]!;
+  const viaIdentifier = email !== null ? email : phone !== null ? phone : input;
+  return { userId, viaIdentifier };
+}
+
+/** 括号内有效标识：记录值仍属于该用户则用记录值，否则回退 name（旧记录 via=null 也回退 name）。 */
+function computeShareIdentifier(via: string | null, name: string, email: string | null, phone: string | null): string {
+  if (via === null) return name;
+  const viaEmail = normalizeEmailStr(via);
+  if (viaEmail !== null) {
+    const curEmail = email === null ? null : normalizeEmailStr(email);
+    return curEmail !== null && viaEmail === curEmail ? via : name;
+  }
+  const viaPhone = normalizeSharePhone(via);
+  if (viaPhone !== null) {
+    const curPhone = phone === null ? null : normalizeSharePhone(phone);
+    return curPhone !== null && viaPhone === curPhone ? via : name;
+  }
+  return via === name ? via : name;
 }
 
 /**
@@ -5734,18 +5780,46 @@ async function handleShareHost(req: IncomingMessage, res: ServerResponse, runtim
     writeError(res, 403, "FORBIDDEN", "host not owned by you");
     return;
   }
+  const ip = clientIp(req, runtime);
+  const limiterKey = String(auth.userId);
+  const lockedMs = shareAddFailLimiter.allow(limiterKey);
+  if (lockedMs > 0) {
+    writeError(res, 429, "RATE_LIMITED", "too many failed share attempts", lockedMs);
+    return;
+  }
   const body = await readJsonBody(req);
-  if (body === null || typeof body.name !== "string" || body.name.length === 0) {
-    writeError(res, 400, "BAD_REQUEST", "invalid body (name required)");
+  const hasIdentifier = body !== null && body.identifier !== undefined;
+  const hasName = body !== null && body.name !== undefined;
+  if (hasIdentifier && hasName) {
+    shareAddFailLimiter.fail(limiterKey);
+    writeError(res, 400, "BAD_REQUEST", "provide identifier or name, not both");
     return;
   }
-  const target = await runtime.store.getUserByName(body.name);
-  if (target === null) {
-    writeError(res, 400, "BAD_REQUEST", "user not found");
+  const raw = hasIdentifier ? body?.identifier : body?.name;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    shareAddFailLimiter.fail(limiterKey);
+    writeError(res, 400, "BAD_REQUEST", "identifier required");
     return;
   }
-  await runtime.store.shareHost(hostId, target.id, "member");
-  await runtime.store.recordAudit(auth.userId, "host.share", { hostId, sharedUserId: target.id }, clientIp(req, runtime));
+  if (raw.trim().length > 254) {
+    shareAddFailLimiter.fail(limiterKey);
+    writeError(res, 400, "BAD_REQUEST", "identifier too long");
+    return;
+  }
+  const target = await resolveShareTarget(runtime.store, raw);
+  if (target === "not_found") {
+    shareAddFailLimiter.fail(limiterKey);
+    writeError(res, 400, "SHARE_TARGET_NOT_FOUND", "user not found");
+    return;
+  }
+  if (target === "ambiguous") {
+    shareAddFailLimiter.fail(limiterKey);
+    writeError(res, 400, "SHARE_TARGET_AMBIGUOUS", "identifier matches multiple accounts; use a more specific identifier");
+    return;
+  }
+  await runtime.store.shareHost(hostId, target.userId, "member", target.viaIdentifier);
+  shareAddFailLimiter.clear(limiterKey);
+  await runtime.store.recordAudit(auth.userId, "host.share", { hostId, sharedUserId: target.userId, viaIdentifier: target.viaIdentifier }, ip);
   res.writeHead(200, { "content-type": "application/json" });
   res.end(JSON.stringify({ ok: true }));
 }
@@ -5760,8 +5834,18 @@ async function handleListShares(req: IncomingMessage, res: ServerResponse, runti
     writeError(res, 403, "FORBIDDEN", "host not owned by you");
     return;
   }
+  const shares = await runtime.store.listShares(hostId);
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ shares: await runtime.store.listShares(hostId) }));
+  res.end(JSON.stringify({
+    shares: shares.map((s) => ({
+      userId: s.userId,
+      name: s.name,
+      displayName: effectiveName(s.displayName, s.name),
+      identifier: computeShareIdentifier(s.viaIdentifier, s.name, s.email, s.phone),
+      role: s.role,
+      createdAt: s.createdAt,
+    })),
+  }));
 }
 
 async function handleRevokeShare(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime, hostId: string, targetUserId: string): Promise<void> {

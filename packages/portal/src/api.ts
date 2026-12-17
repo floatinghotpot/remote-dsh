@@ -282,10 +282,10 @@ export const api = {
   disable2fa(code: string): Promise<{ ok: boolean }> {
     return jsonFetch("/api/account/2fa/disable", { method: "POST", body: JSON.stringify({ code }) });
   },
-  shareHost(hostId: string, name: string): Promise<{ ok: boolean }> {
-    return jsonFetch(`/api/hosts/${hostId}/share`, { method: "POST", body: JSON.stringify({ name }) });
+  shareHost(hostId: string, identifier: string): Promise<{ ok: boolean }> {
+    return jsonFetch(`/api/hosts/${hostId}/share`, { method: "POST", body: JSON.stringify({ identifier }) });
   },
-  listShares(hostId: string): Promise<{ shares: Array<{ userId: number; name: string; role: string }> }> {
+  listShares(hostId: string): Promise<{ shares: Array<{ userId: number; name: string; displayName: string; identifier: string; role: string }> }> {
     return jsonFetch(`/api/hosts/${hostId}/share`);
   },
   revokeShare(hostId: string, userId: number): Promise<{ ok: boolean }> {

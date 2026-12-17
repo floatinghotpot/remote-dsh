@@ -298,6 +298,8 @@ function field(label: string, value: string, onChange: (v: string) => void, type
 /** hub 错误码 → 中文文案（显示层本地化；未知码回退后端 message）。i18n 扩展时在此加 en 字典。 */
 const ERROR_ZH: Record<string, string> = {
   BAD_REQUEST: "请求参数不正确",
+  SHARE_TARGET_NOT_FOUND: "找不到该用户，请检查用户名 / 邮箱 / 手机号",
+  SHARE_TARGET_AMBIGUOUS: "该标识匹配到多个账号，请改用用户名或完整标识",
   UNAUTHORIZED: "未登录或会话已失效",
   BAD_CREDENTIALS: "用户名或密码错误",
   RATE_LIMITED: "操作过于频繁，请稍后再试",
@@ -1904,7 +1906,7 @@ function HostsPage(): React.JSX.Element {
   const [menuHostId, setMenuHostId] = useState<string | null>(null);
   const [shareHostId, setShareHostId] = useState<string | null>(null);
   const [shareName, setShareName] = useState("");
-  const [shares, setShares] = useState<Array<{ userId: number; name: string; role: string }>>([]);
+  const [shares, setShares] = useState<Array<{ userId: number; name: string; displayName: string; identifier: string; role: string }>>([]);
   const [pendingTrust, setPendingTrust] = useState<{ hostId: string; name: string; publicKey: string; fingerprint: string; changed: boolean } | null>(null);
   // 超配额软提示（本地判定，不查后端）：quota = 可云端中转主机数上限（null=不限）。
   const [quota, setQuota] = useState<number | null>(null);
@@ -1954,8 +1956,10 @@ function HostsPage(): React.JSX.Element {
   };
   const doShare = (): void => {
     if (shareHostId === null) return;
+    const identifier = shareName.trim();
+    if (identifier === "") return;
     void run(async () => {
-      await api.shareHost(shareHostId, shareName.trim());
+      await api.shareHost(shareHostId, identifier);
       setShareName("");
       openShare(shareHostId);
     });
@@ -2095,7 +2099,7 @@ function HostsPage(): React.JSX.Element {
                 <button onClick={() => { setShareHostId(null); setShareName(""); }} style={btnStyle("ghost")}>{t("关闭")}</button>
               </div>
               <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                <input value={shareName} onChange={(e) => setShareName(e.target.value)} placeholder={t("成员用户名")} style={{ ...inputStyle(), width: 180 }} />
+                <input value={shareName} onChange={(e) => setShareName(e.target.value)} placeholder={t("用户名 / 邮箱 / 手机号", { en: "Username / Email / Phone" })} style={{ ...inputStyle(), width: 220 }} />
                 <button onClick={doShare} style={btnStyle()}>{t("共享", { en: "Share" })}</button>
               </div>
               {shares.length === 0 ? (
@@ -2103,7 +2107,7 @@ function HostsPage(): React.JSX.Element {
               ) : (
                 shares.map((s) => (
                   <div key={s.userId} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                    <span style={{ fontSize: 14 }}>{s.name}</span>
+                    <span style={{ fontSize: 14 }}>{s.displayName !== s.identifier ? `${s.displayName}（${s.identifier}）` : s.identifier}</span>
                     <button onClick={() => doRevokeShare(s.userId)} style={btnStyle("danger")}>{t("移除")}</button>
                   </div>
                 ))

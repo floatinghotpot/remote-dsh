@@ -191,6 +191,8 @@ export interface HostShareRow {
   hostId: string;
   userId: number;
   role: string;
+  /** 共享时指定的唯一标识（规范化后；null = 旧记录） */
+  viaIdentifier: string | null;
   createdAt: string;
 }
 
@@ -696,6 +698,7 @@ export class HubDb {
         user_id INTEGER NOT NULL REFERENCES users(id),
         role TEXT NOT NULL DEFAULT 'member',
         created_at TEXT NOT NULL,
+        via_identifier TEXT,
         PRIMARY KEY (host_id, user_id)
       );
       CREATE TABLE IF NOT EXISTS audit_events (
@@ -1253,6 +1256,11 @@ export class HubDb {
     if (!hostCols.has("region_source")) this.db.exec(`ALTER TABLE hosts ADD COLUMN region_source TEXT NOT NULL DEFAULT ''`);
     if (!hostCols.has("region_updated_at")) this.db.exec(`ALTER TABLE hosts ADD COLUMN region_updated_at INTEGER`);
     if (!hostCols.has("pending_migrate_at")) this.db.exec(`ALTER TABLE hosts ADD COLUMN pending_migrate_at INTEGER`);
+    // host_share：共享时指定的唯一标识（旧记录 NULL，展示层回退 users.name）。
+    const shareCols = new Set(
+      (this.db.prepare("PRAGMA table_info(host_share)").all() as unknown as Array<{ name: string }>).map((c) => c.name),
+    );
+    if (!shareCols.has("via_identifier")) this.db.exec(`ALTER TABLE host_share ADD COLUMN via_identifier TEXT`);
     // refresh 宽限：吊销时间 + 原因；只有 revoked_reason='rotation' 可宽限，存量行 NULL ⇒ 不可宽限（保守）
     const refreshCols = new Set(
       (this.db.prepare("PRAGMA table_info(refresh_tokens)").all() as unknown as Array<{ name: string }>).map((c) => c.name),
@@ -1475,6 +1483,7 @@ export class HubDb {
       hostId: String(row.host_id),
       userId: Number(row.user_id),
       role: String(row.role),
+      viaIdentifier: row.via_identifier === null || row.via_identifier === undefined ? null : String(row.via_identifier),
       createdAt: String(row.created_at),
     };
   }
@@ -2401,8 +2410,8 @@ export class HubDb {
 
   // ---- host 共享（owner/member）----
 
-  shareHost(hostId: string, userId: number, role: string, now = new Date().toISOString()): void {
-    this.db.prepare("INSERT OR REPLACE INTO host_share (host_id, user_id, role, created_at) VALUES (?, ?, ?, ?)").run(hostId, userId, role, now);
+  shareHost(hostId: string, userId: number, role: string, viaIdentifier: string | null = null, now = new Date().toISOString()): void {
+    this.db.prepare("INSERT OR REPLACE INTO host_share (host_id, user_id, role, created_at, via_identifier) VALUES (?, ?, ?, ?, ?)").run(hostId, userId, role, now, viaIdentifier);
   }
 
   revokeShare(hostId: string, userId: number): boolean {
@@ -2416,12 +2425,16 @@ export class HubDb {
   }
 
   /** host 的共享成员列表（join users 取 name）。 */
-  listShares(hostId: string): Array<{ userId: number; name: string; role: string; createdAt: string }> {
+  listShares(hostId: string): Array<{ userId: number; name: string; displayName: string | null; viaIdentifier: string | null; email: string | null; phone: string | null; role: string; createdAt: string }> {
     return (this.db
-      .prepare("SELECT s.user_id, s.role, s.created_at, u.name FROM host_share s JOIN users u ON u.id = s.user_id WHERE s.host_id = ? ORDER BY s.created_at")
+      .prepare("SELECT s.user_id, s.role, s.created_at, s.via_identifier, u.name, u.display_name, u.email, u.phone FROM host_share s JOIN users u ON u.id = s.user_id WHERE s.host_id = ? ORDER BY s.created_at")
       .all(hostId) as unknown as Array<Record<string, unknown>>).map((r) => ({
       userId: Number(r.user_id),
       name: String(r.name),
+      displayName: r.display_name === null || r.display_name === undefined ? null : String(r.display_name),
+      viaIdentifier: r.via_identifier === null || r.via_identifier === undefined ? null : String(r.via_identifier),
+      email: r.email === null || r.email === undefined ? null : String(r.email),
+      phone: r.phone === null || r.phone === undefined ? null : String(r.phone),
       role: String(r.role),
       createdAt: String(r.created_at),
     }));
