@@ -1,7 +1,7 @@
 /**
  * display-name.ts — 账号展示名的纯函数与存量回填。
  *
- * 语义（见 doc/fix/20261217-account-display-name/req.md）：
+ * 语义：
  * - name 唯一、不可改，继续用于登录/查找/审计；
  * - displayName 可重名、可改；空则运行时回退 name；
  * - 用户输入：trim 后 1–32 grapheme，含控制字符/空白/超长一律拒绝（不截断）；
