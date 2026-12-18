@@ -12,8 +12,9 @@
     "build": "pnpm --filter ./packages/portal build && pnpm -r --filter \"!rdsh-portal\" build",
     "test": "pnpm -r test",
     "clean": "pnpm -r exec rm -rf dist",
+    "prepare": "git config core.hooksPath .githooks",
     "release:publish": "bash scripts/publish.sh",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 153",
     "lint:report": "eslint . --format json --output-file eslint-report.json"
   },
   "devDependencies": {

@@ -7,6 +7,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { computeCostFromRates } from "./pricing/index.ts";
+import { enumText, nullableText, text } from "./row-decode.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -475,7 +476,8 @@ export interface LlmUsageDailyRow {
 export type LlmModelNameSource = "upstream" | "manual";
 
 /** Author of the model's declared input modalities: upstream sync or an operator override. */
-export type LlmModelInputSource = "upstream" | "manual";
+export const LLM_MODEL_INPUT_SOURCES = ["upstream", "manual"] as const;
+export type LlmModelInputSource = (typeof LLM_MODEL_INPUT_SOURCES)[number];
 
 /** Input modalities the catalog can declare — one authoritative list for the API and the sync. */
 export const LLM_INPUT_MODALITIES = ["text", "image"] as const;
@@ -1363,7 +1365,7 @@ export class HubDb {
     return {
       id: Number(row.id),
       name: String(row.name),
-      displayName: row.display_name === null || row.display_name === undefined ? null : String(row.display_name),
+      displayName: nullableText(row, "display_name"),
       passwordHash: String(row.password_hash),
       ver: Number(row.ver),
       createdAt: String(row.created_at),
@@ -1410,8 +1412,8 @@ export class HubDb {
       statusAt: row.status_at === null || row.status_at === undefined ? null : Number(row.status_at),
       deviceId: row.device_id === null || row.device_id === undefined ? null : String(row.device_id),
       revokedBy: row.revoked_by === null || row.revoked_by === undefined ? null : String(row.revoked_by),
-      region: String(row.region ?? ""),
-      regionSource: String(row.region_source ?? ""),
+      region: text(row, "region", ""),
+      regionSource: text(row, "region_source", ""),
       regionUpdatedAt: row.region_updated_at === null || row.region_updated_at === undefined ? null : Number(row.region_updated_at),
       pendingMigrateAt: row.pending_migrate_at === null || row.pending_migrate_at === undefined ? null : Number(row.pending_migrate_at),
     };
@@ -1483,7 +1485,7 @@ export class HubDb {
       hostId: String(row.host_id),
       userId: Number(row.user_id),
       role: String(row.role),
-      viaIdentifier: row.via_identifier === null || row.via_identifier === undefined ? null : String(row.via_identifier),
+      viaIdentifier: nullableText(row, "via_identifier"),
       createdAt: String(row.created_at),
     };
   }
@@ -2440,10 +2442,10 @@ export class HubDb {
       .all(hostId) as unknown as Array<Record<string, unknown>>).map((r) => ({
       userId: Number(r.user_id),
       name: String(r.name),
-      displayName: r.display_name === null || r.display_name === undefined ? null : String(r.display_name),
-      viaIdentifier: r.via_identifier === null || r.via_identifier === undefined ? null : String(r.via_identifier),
-      email: r.email === null || r.email === undefined ? null : String(r.email),
-      phone: r.phone === null || r.phone === undefined ? null : String(r.phone),
+      displayName: nullableText(r, "display_name"),
+      viaIdentifier: nullableText(r, "via_identifier"),
+      email: nullableText(r, "email"),
+      phone: nullableText(r, "phone"),
       role: String(r.role),
       createdAt: String(r.created_at),
     }));
@@ -3970,8 +3972,8 @@ export class HubDb {
       maxTokens: Number(row.max_tokens),
       effortLevels: row.effort_levels === null || row.effort_levels === undefined ? null : String(row.effort_levels),
       effortDefault: row.effort_default === null || row.effort_default === undefined ? null : String(row.effort_default),
-      inputModalities: row.input_modalities === null || row.input_modalities === undefined ? null : String(row.input_modalities),
-      inputSource: String(row.input_source ?? "upstream") as LlmModelInputSource,
+      inputModalities: nullableText(row, "input_modalities"),
+      inputSource: enumText(row, "input_source", LLM_MODEL_INPUT_SOURCES, "upstream"),
       inputSyncedAt: row.input_synced_at === null || row.input_synced_at === undefined ? null : Number(row.input_synced_at),
       nameSource: String(row.name_source) as LlmModelNameSource,
       nameSyncedAt: row.name_synced_at === null || row.name_synced_at === undefined ? null : Number(row.name_synced_at),

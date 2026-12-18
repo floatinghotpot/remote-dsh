@@ -4,10 +4,11 @@ import tseslint from "typescript-eslint";
 
 // Baseline lint for remote-dsh.
 //
-// Phase P0 (report-only): this config only reports; it is not wired into CI as
-// a blocking gate yet. It starts from the upstream recommended sets plus the
-// type-aware variant (no-floating-promises / no-misused-promises come from the
-// type checker). Scope is package sources: every package tsconfig only
+// The type-aware baseline is enforced in CI through `pnpm lint`; the warning
+// cap lives in package.json and only ratchets down. It starts from the upstream
+// recommended sets plus the type-aware variant (no-floating-promises /
+// no-misused-promises come from the type checker). `no-base-to-string` is a
+// warning pending triage. Scope is package sources: every package tsconfig only
 // includes src/, so test files have no project yet.
 export default tseslint.config(
   {

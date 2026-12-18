@@ -24,9 +24,16 @@ git clone git@github.com:<you>/remote-dsh.git
 cd remote-dsh
 corepack enable          # or install pnpm separately
 pnpm install
+pnpm lint                # eslint --max-warnings 153
 pnpm build               # tsc across packages/*
 pnpm test                # node --test
 ```
+
+`pnpm install` also runs the root `prepare` script, which points
+`core.hooksPath` at `.githooks`: the pre-commit hook runs `pnpm lint`, and the
+pre-push hook blocks the `history` archive branch. If you skipped lifecycle
+scripts, run `git config core.hooksPath .githooks` once. Local hooks can be
+bypassed with `git commit --no-verify`; CI still enforces the same lint gate.
 
 ## Feature pipeline
 

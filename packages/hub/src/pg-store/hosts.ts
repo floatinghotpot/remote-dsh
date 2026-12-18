@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 import { txDb } from "../pg.ts";
 import type { HostRow, HostShareRow } from "../db.ts";
 import { mapHost, mapHostShare, q, one } from "./mappers.ts";
+import { nullableText } from "../row-decode.ts";
 import type { HubStore } from "../store.ts";
 
 export function hosts(
@@ -234,10 +235,10 @@ export function hosts(
       return rows.map((r) => ({
         userId: Number(r.user_id),
         name: String(r.name),
-        displayName: r.display_name === null || r.display_name === undefined ? null : String(r.display_name),
-        viaIdentifier: r.via_identifier === null || r.via_identifier === undefined ? null : String(r.via_identifier),
-        email: r.email === null || r.email === undefined ? null : String(r.email),
-        phone: r.phone === null || r.phone === undefined ? null : String(r.phone),
+        displayName: nullableText(r, "display_name"),
+        viaIdentifier: nullableText(r, "via_identifier"),
+        email: nullableText(r, "email"),
+        phone: nullableText(r, "phone"),
         role: String(r.role),
         createdAt: String(r.created_at),
       }));

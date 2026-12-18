@@ -36,7 +36,7 @@ jobs:
         run: pnpm build
 
       - name: Lint (type-aware, ratcheted)
-        run: pnpm exec eslint . --max-warnings 153
+        run: pnpm lint
 
       - name: Test
         run: pnpm test
