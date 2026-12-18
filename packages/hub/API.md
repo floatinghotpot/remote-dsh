@@ -270,8 +270,14 @@ JSAPI 支付需用户 openid（公众号 OAuth2）。门户在微信内浏览器
 
 管理面认证。→ `{ "user": {...}, ... }`（含订阅、主机、用量摘要；`user` 含 `displayName`（有效展示名）与 `name`）；不存在 404。
 
-### GET /api/admin/users?q=&limit=&offset=
-分页 + 模糊搜索（name/email/phone）。响应 `{ "users": [{ ...UserRow, hostCount }], "total" }`；`limit` 默认 50、上限 200。
+### GET /api/admin/users?q=&role=&status=&planStatus=&lastLoginFrom=&lastLoginTo=&limit=&offset=
+管理面认证。分页 + 过滤，响应 `{ "users": [{ ...UserRow, hostCount }], "total" }`；`limit` 默认 50、上限 200。
+- `q`：模糊匹配 name/email/phone。
+- `role`：角色精确匹配（`user | readonly | operator | admin`）。
+- `status`：`active`（账号正常且未临时锁定）/ `banned` / `locked`。
+- `planStatus`：`internal | subscribed | grace | trial | free | none`；`none` 匹配 `plan_status IS NULL`；非法值返回 `400 BAD_REQUEST`。
+- `lastLoginFrom` / `lastLoginTo`：最后登录时间（毫秒时间戳）；从未登录的账号被排除。
+- `total` 为过滤后的总数。
 
 ### POST /api/admin/users/{id}/{action}
 `action` ∈ `ban | unban | reset-password | unlock | reset-2fa | plan | set-role | set-display-name | delete | grant-trial | grant-subscription`

@@ -136,6 +136,16 @@ test("PgStore 对拍：users/hosts/ledger/order/usage/audit/meta/routers", async
     assert.equal(adminPage.total, 1);
     assert.equal(adminPage.rows[0]!.name, "bob");
 
+    // plan filter (none and combinations)
+    const bobRow = (await store.getUserByName("bob"))!;
+    await store.setPlan(bobRow.id, "subscribed", Date.now() + 86_400_000);
+    const planPage = await store.listUsersPage({ planStatus: "subscribed" });
+    assert.equal(planPage.total, 1);
+    assert.equal(planPage.rows[0]!.name, "bob");
+    assert.equal((await store.listUsersPage({ planStatus: "none" })).total, 2);
+    assert.equal((await store.listUsersPage({ role: "admin", planStatus: "subscribed" })).total, 1);
+    assert.equal((await store.listUsersPage({ role: "admin", planStatus: "grace" })).total, 0);
+
     const hostsPage = await store.listHostsPage({ q: "pc" });
     assert.equal(hostsPage.total, 1);
     assert.equal(hostsPage.rows[0]!.name, "pc");

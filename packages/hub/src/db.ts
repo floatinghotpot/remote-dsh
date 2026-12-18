@@ -1699,11 +1699,12 @@ export class HubDb {
     return Number((this.db.prepare("SELECT COUNT(*) AS c FROM users WHERE created_at >= ?").get(iso) as { c: number }).c);
   }
 
-  /** 管理台用户分页 + 过滤（模糊搜索 name/email/phone、角色、状态、登录时间范围）；返回 { rows, total }。 */
+  /** Admin user page + filters (fuzzy name/email/phone, role, status, plan, last-login range); returns { rows, total }. */
   listUsersPage(opts: {
     q?: string;
     role?: string;
     status?: string;
+    planStatus?: string;
     lastLoginFrom?: number;
     lastLoginTo?: number;
     limit?: number;
@@ -1737,6 +1738,14 @@ export class HubDb {
     if (opts.lastLoginTo !== undefined) {
       conds.push("last_login_at IS NOT NULL AND last_login_at <= ?");
       params.push(opts.lastLoginTo);
+    }
+    if (opts.planStatus !== undefined && opts.planStatus !== "") {
+      if (opts.planStatus === "none") {
+        conds.push("plan_status IS NULL");
+      } else {
+        conds.push("plan_status = ?");
+        params.push(opts.planStatus);
+      }
     }
     const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
     const total = Number((this.db.prepare(`SELECT COUNT(*) AS c FROM users ${where}`).get(...params) as { c: number }).c);

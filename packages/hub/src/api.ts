@@ -58,6 +58,8 @@ import QRCode from "qrcode";
 export const SESSION_COOKIE = "rdsh_hub_session";
 /** 续期凭证 cookie（HttpOnly；`Path=/api/auth` 使其只出现在续期/登出/改密请求，普通页面与中继不携带）。 */
 export const REFRESH_COOKIE = "rdsh_hub_refresh";
+/** Account-level plan statuses (writable values of `users.plan_status`; the `GET /api/admin/users` filter additionally accepts `"none"` for NULL). */
+const PLAN_STATUS_VALUES: ReadonlySet<string> = new Set(["internal", "subscribed", "grace", "trial", "free"]);
 /** 可信设备 cookie（30 天免 TOTP；签名含 ver，改密即失效）。 */
 export const TRUSTED_COOKIE = "rdsh_trusted";
 export const OPENID_COOKIE = "rdsh_openid";
@@ -335,6 +337,12 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const q = url.searchParams.get("q") ?? undefined;
     const role = url.searchParams.get("role") ?? undefined;
     const status = url.searchParams.get("status") ?? undefined;
+    const planRaw = url.searchParams.get("planStatus");
+    const planStatus = planRaw === null || planRaw === "" ? undefined : planRaw;
+    if (planStatus !== undefined && planStatus !== "none" && !PLAN_STATUS_VALUES.has(planStatus)) {
+      writeError(res, 400, "BAD_REQUEST", "invalid planStatus");
+      return true;
+    }
     const parseMs = (raw: string | null): number | undefined => {
       if (raw === null || raw === "") return undefined;
       const n = Number(raw);
@@ -344,7 +352,7 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
     const lastLoginTo = parseMs(url.searchParams.get("lastLoginTo"));
     const limit = clampLimit(url.searchParams.get("limit"));
     const offset = Math.max(0, parseInt(url.searchParams.get("offset") ?? "0", 10) || 0);
-    const { rows, total } = await store.listUsersPage({ q, role, status, lastLoginFrom, lastLoginTo, limit, offset });
+    const { rows, total } = await store.listUsersPage({ q, role, status, planStatus, lastLoginFrom, lastLoginTo, limit, offset });
     // 主机数仍一次 GROUP BY 聚合（索引），避免对每个用户子查询
     const hostCounts = new Map<number, number>();
     for (const row of await store.countHostsByOwner()) hostCounts.set(row.ownerId, row.count);
@@ -601,7 +609,7 @@ export async function handleAdminApi(req: IncomingMessage, res: ServerResponse, 
           writeError(res, 400, "BAD_REQUEST", "planStatus must be internal|trial|subscribed|grace|free");
           return true;
         }
-        if (!["internal", "trial", "subscribed", "grace", "free"].includes(raw)) {
+        if (!PLAN_STATUS_VALUES.has(raw)) {
           writeError(res, 400, "BAD_REQUEST", `invalid planStatus '${raw}'`);
           return true;
         }

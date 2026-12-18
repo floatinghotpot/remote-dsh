@@ -86,6 +86,11 @@ async function del(path: string, body: unknown, cookie?: string): Promise<{ stat
   return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
 }
 
+async function get(path: string, cookie?: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await fetch(base + path, { headers: cookie !== undefined ? { cookie } : {} });
+  return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+}
+
 test.before(start);
 test.before(async () => {
   adminSession = await adminCookie();
@@ -350,4 +355,46 @@ test("admin usage：跨度 > 366 天 → 400", async () => {
   const cookie = await adminCookie();
   const res = await fetch(base + "/api/admin/usage?userId=1&from=2026-01-01&to=2027-12-31", { headers: { cookie } });
   assert.equal(res.status, 400);
+});
+
+test("GET /api/admin/users：planStatus 过滤与非法值 400", async () => {
+  const a = db.createUser("plan-filter-trial", "hash");
+  const b = db.createUser("plan-filter-none", "hash");
+  db.setPlan(a.id, "trial", Date.now() + 86_400_000);
+
+  const filtered = await get("/api/admin/users?planStatus=trial&limit=200", adminSession);
+  assert.equal(filtered.status, 200);
+  const users = filtered.json.users as Array<{ name: string; planStatus: string | null }>;
+  assert.ok(users.some((u) => u.name === "plan-filter-trial"));
+  assert.ok(!users.some((u) => u.name === "plan-filter-none"));
+  assert.ok(users.every((u) => u.planStatus === "trial"));
+  assert.ok((filtered.json.total as number) >= users.length);
+
+  // none matches only plan_status IS NULL
+  const none = await get("/api/admin/users?planStatus=none&limit=200", adminSession);
+  assert.equal(none.status, 200);
+  const noneUsers = none.json.users as Array<{ name: string; planStatus: string | null }>;
+  assert.ok(noneUsers.some((u) => u.name === "plan-filter-none"));
+  assert.ok(!noneUsers.some((u) => u.name === "plan-filter-trial"));
+  assert.ok(noneUsers.every((u) => u.planStatus === null));
+  assert.ok((none.json.total as number) >= noneUsers.length);
+
+  // omitted / empty = no filter (same as without planStatus)
+  const all = await get("/api/admin/users?limit=200", adminSession);
+  assert.equal(all.status, 200);
+  const empty = await get("/api/admin/users?planStatus=&limit=200", adminSession);
+  assert.equal(empty.status, 200);
+  assert.equal(empty.json.total, all.json.total);
+
+  // combined: plan + role
+  const combo = await get("/api/admin/users?planStatus=trial&role=user&limit=200", adminSession);
+  assert.equal(combo.status, 200);
+  const comboUsers = combo.json.users as Array<{ name: string }>;
+  assert.ok(comboUsers.some((u) => u.name === "plan-filter-trial"));
+  assert.ok(!comboUsers.some((u) => u.name === "plan-filter-none"));
+
+  // invalid value -> 400
+  const bad = await get("/api/admin/users?planStatus=bogus", adminSession);
+  assert.equal(bad.status, 400);
+  assert.equal((bad.json.error as { code?: string } | undefined)?.code, "BAD_REQUEST");
 });

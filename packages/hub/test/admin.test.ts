@@ -286,6 +286,45 @@ test("listUsersPage：按角色 / 状态 / 登录时间范围过滤", () => {
   assert.deepEqual(db.listUsersPage({ status: "active" }).rows.map((u) => u.name), ["bob"]);
 });
 
+test("listUsersPage：按套餐状态过滤（含 none 与组合）", () => {
+  const db = makeDb();
+  const alice = db.createUser("alice", "hash");
+  const bob = db.createUser("bob", "hash");
+  const carol = db.createUser("carol", "hash");
+  db.setPlan(alice.id, "trial", Date.now() + 86_400_000);
+  db.setPlan(bob.id, "subscribed", Date.now() + 86_400_000);
+  db.setRole(bob.id, "admin");
+  // carol keeps plan_status = NULL
+
+  const trial = db.listUsersPage({ planStatus: "trial" });
+  assert.deepEqual(trial.rows.map((u) => u.name), ["alice"]);
+  assert.equal(trial.total, 1);
+
+  const none = db.listUsersPage({ planStatus: "none" });
+  assert.deepEqual(none.rows.map((u) => u.name), ["carol"]);
+  assert.equal(none.total, 1);
+
+  // combined filter: role + plan
+  assert.deepEqual(db.listUsersPage({ role: "admin", planStatus: "subscribed" }).rows.map((u) => u.name), ["bob"]);
+  assert.deepEqual(db.listUsersPage({ role: "admin", planStatus: "trial" }).rows.map((u) => u.name), []);
+
+  // combined filter: status + plan
+  db.setAccountStatus(carol.id, "banned");
+  assert.deepEqual(db.listUsersPage({ status: "banned", planStatus: "none" }).rows.map((u) => u.name), ["carol"]);
+  assert.deepEqual(db.listUsersPage({ status: "active", planStatus: "none" }).rows.map((u) => u.name), []);
+
+  // combined filter: last-login + plan
+  const from = new Date("2026-01-01T00:00:00Z").getTime();
+  const to = new Date("2027-01-01T00:00:00Z").getTime();
+  db.touchLastLogin(alice.id, new Date("2026-06-01T00:00:00Z").getTime());
+  assert.deepEqual(db.listUsersPage({ planStatus: "trial", lastLoginFrom: from, lastLoginTo: to }).rows.map((u) => u.name), ["alice"]);
+  assert.deepEqual(db.listUsersPage({ planStatus: "subscribed", lastLoginFrom: from, lastLoginTo: to }).rows.map((u) => u.name), []);
+
+  // empty / omitted = no filter
+  assert.equal(db.listUsersPage({ planStatus: "" }).total, 3);
+  assert.equal(db.listUsersPage({}).total, 3);
+});
+
 test("listHostsPage：按搜索 / E2EE / 加入时间范围过滤", () => {
   const db = makeDb();
   const owner = db.createUser("owner", "hash");
