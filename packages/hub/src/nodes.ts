@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { sha256, randomToken } from "./jwt.ts";
 import { clientIp, writeError } from "./api.ts";
 import type { HubRuntime } from "./api.ts";
-import { RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, type NodeRow } from "./db.ts";
+import { RELAY_OVERDRAFT_FLOOR_POINTS, isRelayFreeUser, relayFreePolicy, type HostRow, type NodeRow } from "./db.ts";
 import { allocationConfig, effectiveHostRegion, effectiveNodeRegion, selectTargetNode } from "./allocation.ts";
 
 /** 请求体读取结果：区分「超限」与「坏 JSON」（70 A4：超限不再静默）。 */
@@ -264,6 +264,18 @@ export async function handleNodeHosts(req: IncomingMessage, res: ServerResponse,
   res.end("{}");
 }
 
+/** 一台主机的授权条目：owner + 全部当前共享成员的 ver（N5 与 assign 共用，避免两处漂移）。 */
+async function userVersOf(runtime: HubRuntime, host: HostRow): Promise<Record<string, number>> {
+  const owner = await runtime.store.getUserById(host.ownerId);
+  const userVers: Record<string, number> = { [String(host.ownerId)]: owner?.ver ?? 1 };
+  const shares = await runtime.store.listShares(host.id);
+  const shareUsers = await Promise.all(shares.map((s) => runtime.store.getUserById(s.userId)));
+  for (const u of shareUsers) {
+    if (u !== null) userVers[String(u.id)] = u.ver;
+  }
+  return userVers;
+}
+
 /** N5：数据同步 —— 本节点主机 + 归属/共享/ver + Ed25519 公钥 + draining。 */
 export async function handleNodeSync(req: IncomingMessage, res: ServerResponse, runtime: HubRuntime): Promise<void> {
   const node = await authenticateNode(req, runtime);
@@ -283,13 +295,7 @@ export async function handleNodeSync(req: IncomingMessage, res: ServerResponse, 
     const batch = nodeHosts.slice(i, i + CONCURRENCY);
     const entries = await Promise.all(batch.map(async (h) => {
       // ver 是"进入用户"的（owner 或 member 各自 ver），故给 owner + 所有 member 各一份。
-      const owner = await runtime.store.getUserById(h.ownerId);
-      const userVers: Record<string, number> = { [String(h.ownerId)]: owner?.ver ?? 1 };
-      const shares = await runtime.store.listShares(h.id);
-      const shareUsers = await Promise.all(shares.map((s) => runtime.store.getUserById(s.userId)));
-      for (const u of shareUsers) {
-        if (u !== null) userVers[String(u.id)] = u.ver;
-      }
+      const userVers = await userVersOf(runtime, h);
       const entry: Record<string, unknown> = { hostId: h.id, ownerId: h.ownerId, online: true, userVers };
       // 74: per-host migration target by region; triggered when draining OR pending reassign (with a region mismatch).
       const hostRegion = effectiveHostRegion(h.region, allocCfg.defaultRegion);
@@ -390,6 +396,12 @@ export async function handleNodeAssign(req: IncomingMessage, res: ServerResponse
     writeError(res, 403, "FORBIDDEN", "assign token invalid, expired, or not for this node");
     return;
   }
+  // 授权条目随 assign 响应带回，节点在隧道注册 / 上报在线之前写入本地缓存；
+  // host 缺失或归属其他节点时不带 auth，退回既有 N5 同步。
+  const host = await runtime.store.getHostById(rec.hostId);
+  const auth = host !== null && (host.nodeId === null || host.nodeId === node.id)
+    ? { ownerId: host.ownerId, userVers: await userVersOf(runtime, host) }
+    : null;
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ hostId: rec.hostId }));
+  res.end(JSON.stringify(auth === null ? { hostId: rec.hostId } : { hostId: rec.hostId, auth }));
 }

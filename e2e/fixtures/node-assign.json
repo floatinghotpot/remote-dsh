@@ -1,0 +1,18 @@
+{
+  "protocol": "rdsh-node",
+  "version": 1,
+  "assign": {
+    "response": {
+      "hostId": "h1",
+      "auth": {
+        "ownerId": 42,
+        "userVers": { "42": 3, "77": 1 }
+      }
+    },
+    "expect": {
+      "hostId": "h1",
+      "ownerId": 42,
+      "userVers": { "42": 3, "77": 1 }
+    }
+  }
+}

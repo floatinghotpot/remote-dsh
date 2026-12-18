@@ -123,7 +123,11 @@
 |---|---|---|---|
 | `assign` | string | ✅ | hub 签发的 60s 一次性令牌 |
 
-**响应**：`{ hostId }`；令牌伪造/过期/非本节点 → `403 FORBIDDEN`。
+**响应**：`{ hostId, auth? }`；令牌伪造/过期/非本节点 → `403 FORBIDDEN`。
+
+- `auth`（可选）：`{ ownerId: number, userVers: { [userId]: ver } }`，host 存在且归属本节点时返回；`ownerId` 为 owner 用户 id，`userVers` 包含 owner 与全部共享成员的 `ver`，与 N5 的 `HostEntry` 同语义。
+- 旧 Hub、host 不存在或 host 不属于本节点时不返回 `auth`，返回 `{ hostId }`。
+- 节点应在注册隧道 / 上报在线**之前**把 `auth`（`ownerId` + `userVers`）写入本地主机授权缓存，确保「主机在线」即可鉴权。
 
 ---
 
