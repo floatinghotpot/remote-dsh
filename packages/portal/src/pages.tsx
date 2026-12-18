@@ -164,10 +164,10 @@ function LangToggle(): React.JSX.Element {
   );
 }
 
-/** 页面内容容器：可选的标题头 + 内容（宽度由 AppShell 统一，避免双重 padding）。 */
-function Shell({ title, children }: { title?: string; children: React.ReactNode }): React.JSX.Element {
+/** Page content container: optional title + body. `narrow` keeps form pages in a readable narrow column; list/table pages omit it and use the full AppShell width. */
+function Shell({ title, narrow = false, children }: { title?: string; narrow?: boolean; children: React.ReactNode }): React.JSX.Element {
   return (
-    <div>
+    <div style={narrow ? { maxWidth: 720 } : undefined}>
       {title !== undefined && <h1 style={{ fontSize: 18, margin: "0 0 20px" }}>{title}</h1>}
       {children}
     </div>
@@ -210,7 +210,7 @@ function AppShell({ children }: { children: React.ReactNode }): React.JSX.Elemen
     logout();
   };
   return (
-    <div style={{ maxWidth: 720, margin: "16px auto 32px", padding: "0 16px", fontFamily: "system-ui, sans-serif" }}>
+    <div style={{ margin: "16px auto 32px", padding: "0 16px", fontFamily: "system-ui, sans-serif" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
         <span style={{ fontSize: 14, fontWeight: 600 }}>{me === null ? "" : `${me.displayName} · ${adminRoleLabel(t, me.role)}`}</span>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -1215,7 +1215,7 @@ function AccountPage(): React.JSX.Element {
     })();
   };
   return (
-    <Shell title={t("账户与安全")}>
+    <Shell title={t("账户与安全")} narrow>
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
       <CurrentPlanCard sub={sub} plans={plans} compact onClick={() => navigate("/billing")} />
       <SettingRow
@@ -1434,7 +1434,7 @@ function EmailSettingsPage(): React.JSX.Element {
   const bound = info?.emailVerified === true;
 
   return (
-    <Shell title={t("邮箱设置")}>
+    <Shell title={t("邮箱设置")} narrow>
       <BackToAccount />
       <Toast toast={toast} />
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
@@ -1480,7 +1480,7 @@ function PhoneSettingsPage(): React.JSX.Element {
   const bound = info?.phoneVerified === true;
 
   return (
-    <Shell title={t("手机号设置")}>
+    <Shell title={t("手机号设置")} narrow>
       <BackToAccount />
       <Toast toast={toast} />
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
@@ -1526,7 +1526,7 @@ function TwoFaSettingsPage(): React.JSX.Element {
   const enabled = info?.totpEnabled === true;
 
   return (
-    <Shell title={t("两步验证")}>
+    <Shell title={t("两步验证")} narrow>
       <BackToAccount />
       <Toast toast={toast} />
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
@@ -1596,7 +1596,7 @@ function DangerZonePage(): React.JSX.Element {
   const [deletePw, setDeletePw] = useState("");
   const { err, run } = useError();
   return (
-    <Shell title={t("删除账号")}>
+    <Shell title={t("删除账号")} narrow>
       <BackToAccount />
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
       <Card title={t("删除账号（不可恢复）")}>
@@ -2252,7 +2252,7 @@ function AddHostPage(): React.JSX.Element {
   };
 
   return (
-    <Shell title={t("添加主机接入")}>
+    <Shell title={t("添加主机接入")} narrow>
       {err !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 13 }}>{err}</p>}
       <div style={{ marginBottom: 16 }}>
         <h2 style={{ fontSize: 18, fontWeight: 600, margin: "0 0 8px" }}>{t("生成接入令牌")}</h2>
@@ -3761,7 +3761,7 @@ function AdminProviderConfigs({ isWrite }: { isWrite: boolean }): React.JSX.Elem
           <h5 style={{ margin: "0 0 8px", fontSize: 13 }}>{t("配置参数")}</h5>
           {!editing ? (
             <>
-              <pre style={{ margin: 0, padding: 12, background: "var(--rdsh-bg-soft, var(--rdsh-bg-surface))", border: "1px solid var(--rdsh-border-soft)", borderRadius: 6, fontSize: 12, lineHeight: 1.5, maxHeight: 260, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+              <pre style={{ margin: 0, padding: 12, background: "var(--rdsh-bg-soft, var(--rdsh-bg-surface))", border: "1px solid var(--rdsh-border-soft)", borderRadius: 6, fontSize: 12, lineHeight: 1.5, maxHeight: 260, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word", maxWidth: 720 }}>
                 {adminJsonPretty(current.params)}
               </pre>
               {isWrite && (
@@ -3775,7 +3775,7 @@ function AdminProviderConfigs({ isWrite }: { isWrite: boolean }): React.JSX.Elem
                 onChange={(e) => { setDraft(e.target.value); if (formErr !== "") setFormErr(""); }}
                 rows={14}
                 spellCheck={false}
-                style={{ width: "100%", boxSizing: "border-box", padding: 10, fontFamily: "monospace", lineHeight: 1.5, background: "var(--rdsh-bg-surface)" }}
+                style={{ width: "100%", boxSizing: "border-box", padding: 10, fontFamily: "monospace", lineHeight: 1.5, background: "var(--rdsh-bg-surface)", maxWidth: 720 }}
               />
               {formErr !== "" && <p style={{ color: "var(--rdsh-danger)", fontSize: 12, margin: "6px 0 0" }}>⚠ {formErr}</p>}
               <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -4711,6 +4711,7 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
   const [q, setQ] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [planFilter, setPlanFilter] = useState("");
   const [loginFrom, setLoginFrom] = useState("");
   const [loginTo, setLoginTo] = useState("");
   const [page, setPage] = useState(0);
@@ -4726,6 +4727,7 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
         q: query !== "" ? query : undefined,
         role: roleFilter !== "" ? roleFilter : undefined,
         status: statusFilter !== "" ? statusFilter : undefined,
+        planStatus: planFilter !== "" ? planFilter : undefined,
         lastLoginFrom: loginFrom !== "" ? new Date(`${loginFrom}T00:00:00`).getTime() : undefined,
         lastLoginTo: loginTo !== "" ? new Date(`${loginTo}T23:59:59.999`).getTime() : undefined,
         limit: pageSize,
@@ -4741,7 +4743,7 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
   useEffect(() => {
     const timer = setTimeout(() => fetch(q, page), 300);
     return () => clearTimeout(timer);
-  }, [q, page, pageSize, roleFilter, statusFilter, loginFrom, loginTo]);
+  }, [q, page, pageSize, roleFilter, statusFilter, planFilter, loginFrom, loginTo]);
   useEffect(() => {
     if (menuUserId === null) return;
     const close = (): void => setMenuUserId(null);
@@ -4847,6 +4849,13 @@ function AdminUsers({ isWrite, isAdmin }: { isWrite: boolean; isAdmin: boolean }
           <option value="active">{t("正常")}</option>
           <option value="banned">{t("封禁")}</option>
           <option value="locked">{t("锁定")}</option>
+        </select>
+        <select value={planFilter} onChange={(e) => { setPlanFilter(e.target.value); setPage(0); }} style={adminFilterStyle()} title={t("套餐")}>
+          <option value="">{t("套餐")}：{t("全部")}</option>
+          {(["subscribed", "trial", "internal", "grace", "free"] as const).map((s) => (
+            <option key={s} value={s}>{t(planStatusLabelKey(s))}</option>
+          ))}
+          <option value="none">{t("—（无）", { en: "— (none)" })}</option>
         </select>
         <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--rdsh-fg-muted)" }}>
           {t("登录时间")}
@@ -5262,7 +5271,7 @@ function AdminNodes({ isWrite }: { isWrite: boolean }): React.JSX.Element {
         {msg !== "" && <span style={{ fontSize: 12, color: "var(--rdsh-link)" }}>{msg}</span>}
       </div>
       {addOpen && (
-        <div style={{ border: "1px solid var(--rdsh-border)", borderRadius: 10, padding: 14, marginBottom: 12, background: "var(--rdsh-bg-surface)" }}>
+        <div style={{ border: "1px solid var(--rdsh-border)", borderRadius: 10, padding: 14, marginBottom: 12, background: "var(--rdsh-bg-surface)", maxWidth: 720, boxSizing: "border-box" }}>
           <div style={{ marginBottom: 8 }}>
             <label style={{ display: "block", fontSize: 12, color: "var(--rdsh-fg-muted)", marginBottom: 4 }}>{t("名称", { en: "Name" })}</label>
             <input value={addName} onChange={(e) => setAddName(e.target.value)} placeholder="sg-01" style={{ width: "100%", padding: "8px 10px", boxSizing: "border-box" }} />

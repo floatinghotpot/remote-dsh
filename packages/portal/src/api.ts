@@ -642,11 +642,12 @@ export const adminApi = {
   analytics(): Promise<AdminAnalytics> {
     return adminJson("/api/admin/analytics");
   },
-  users(params?: { q?: string; role?: string; status?: string; lastLoginFrom?: number; lastLoginTo?: number; limit?: number; offset?: number }): Promise<{ users: AdminUserRow[]; total: number }> {
+  users(params?: { q?: string; role?: string; status?: string; planStatus?: string; lastLoginFrom?: number; lastLoginTo?: number; limit?: number; offset?: number }): Promise<{ users: AdminUserRow[]; total: number }> {
     const sp = new URLSearchParams();
     if (params?.q) sp.set("q", params.q);
     if (params?.role) sp.set("role", params.role);
     if (params?.status) sp.set("status", params.status);
+    if (params?.planStatus) sp.set("planStatus", params.planStatus);
     if (params?.lastLoginFrom !== undefined) sp.set("lastLoginFrom", String(params.lastLoginFrom));
     if (params?.lastLoginTo !== undefined) sp.set("lastLoginTo", String(params.lastLoginTo));
     if (params?.limit !== undefined) sp.set("limit", String(params.limit));
