@@ -1,9 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, stat } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tokenFilePath, readPersistedToken, persistToken, clearPersistedToken } from "../src/token-store.ts";
+import {
+  tokenFilePath,
+  readPersistedToken,
+  persistToken,
+  clearPersistedToken,
+  persistJoinMeta,
+  readJoinMeta,
+} from "../src/token-store.ts";
 
 async function tmpDir(): Promise<string> {
   return await mkdtemp(join(tmpdir(), "rdsh-token-"));
@@ -50,4 +58,22 @@ test("clear 删除文件（幂等）", async () => {
   assert.equal(readPersistedToken(hub, dir), null);
   // 对不存在的文件调用也不抛错
   clearPersistedToken(hub, dir);
+});
+
+test("join meta roundtrip; hostId without a pubkey is still readable", async () => {
+  const dir = await tmpDir();
+  const hub = "https://hub.example.com";
+  persistJoinMeta(hub, { hostId: "host-1", hostCookiePubKey: "pub" }, dir);
+  assert.deepEqual(readJoinMeta(hub, dir), {
+    hostId: "host-1",
+    hostCookiePubKey: "pub",
+  });
+
+  // Older/tools-written meta may carry only hostId; feature 75 still needs it.
+  persistToken(hub, "a".repeat(43), dir);
+  writeFileSync(tokenFilePath(hub, dir) + ".json", JSON.stringify({ hostId: "host-2" }));
+  assert.deepEqual(readJoinMeta(hub, dir), {
+    hostId: "host-2",
+    hostCookiePubKey: "",
+  });
 });

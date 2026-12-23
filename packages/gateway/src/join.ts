@@ -38,6 +38,12 @@ import type { DirectHandle } from "./direct.ts";
 import { createDirectTicketManager } from "./direct-ticket.ts";
 import { loadOrCreateDirectSecret } from "./direct-secret.ts";
 import { RDSH_WEBVIEW_API, injectHtmlScript } from "./rdsh-webview-api.ts";
+import {
+  DIRECT_CANDIDATES_MAX_BODY,
+  DirectCandidatesError,
+  openDirectCandidatesRequest,
+  sealDirectCandidatesResponse,
+} from "./direct-candidates-crypto.ts";
 
 /**
  * 页面授权脚本（plain 与 raw 两条 inner dispatcher 共用，禁止各写一份）：
@@ -703,7 +709,13 @@ function sendSyntheticHttp(send: (frame: Buffer) => void, streamId: number, stat
 
 export function startJoin(opts: StartJoinOptions): JoinHandle {
   const hubWsBase = opts.hubUrl.replace(/^https/, "wss").replace(/^http/, "ws");
-  const hostId = opts.hostId ?? "";
+  // The plugin path (dsh-whale-link) passes hubUrl/token but not hostId;
+  // registerJoin persists hostId in join meta. Feature 75's App fast path
+  // needs the local hostId for AAD/validation, so fill it from persisted meta
+  // when missing. hostCookiePubKey is still caller-provided only; this does
+  // not change the plugin's existing REDIRECT verification behavior.
+  const joinMeta = opts.hostId ? null : readJoinMeta(opts.hubUrl);
+  const hostId = opts.hostId || joinMeta?.hostId || "";
   const hostCookiePubKey = opts.hostCookiePubKey ?? "";
   const hooks = opts.hooks ?? {};
   // 宿主代持的 dsh 会话 cookie（0.1.2+）；null = 无认证（0.1.1）或换发失败
@@ -732,6 +744,13 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
       : undefined;
   const hostName = opts.name ?? "本主机";
   const gateFailures = { count: 0, lockedUntil: 0 };
+  // Feature 75: a sealed request is one-shot. Reject replays of the same
+  // (ephPub, seed) within a short window so a data-plane observer cannot mint
+  // duplicate one-time tickets by re-submitting a captured request. The App
+  // never retries the same envelope (fresh ephemeral key + seed per fetch).
+  const directCandidatesSeen = new Map<string, number>();
+  const DIRECT_CANDIDATES_REPLAY_WINDOW_MS = 60_000;
+  const DIRECT_CANDIDATES_REPLAY_MAX = 1024;
   const log = (level: "info" | "warn" | "error", message: string): void => {
     hooks.onLog?.(level, message);
   };
@@ -813,6 +832,16 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
     }
   }
 
+  // Host E2EE static key pair (persisted in ~/.rdsh/e2ee-key.json; its
+  // fingerprint is registered on join). Load before the inner dispatcher:
+  // feature 75's App fast path (plain dispatcher) needs it too.
+  let hostE2eeKeypair: KeyPair;
+  try {
+    hostE2eeKeypair = loadOrCreateE2eeKeyPair(opts.e2eeKeyDir);
+  } catch (err) {
+    releaseLockAndRethrow(err);
+  }
+
   /** 内层帧分发器（plain 与 raw 共用）：OPEN http/ws + DATA → DSH 转发，响应帧经 `send` 回传。 */
   function makeInnerDispatcher(
     send: (frame: Buffer) => void,
@@ -834,6 +863,9 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
     const wsStreams = new Map<number, { upstream: WebSocket; queue: Buffer[] }>();
     // gate 未过、等待 code 提交的 http 流（OPEN 后缓冲 DATA，CLOSE 时校验）
     const gatedHttp = new Map<number, { method: string; path: string; body: Buffer[]; size: number; acceptLanguage?: string }>();
+    // Feature 75: POST body buffer for the App fast-path endpoint (plain-only;
+    // handled before the access-code gate).
+    const directCandidatesHttp = new Map<number, { body: Buffer[]; size: number }>();
     /** 已报告过"loopback 补丁未命中"的路径（每个路径只报一次，避免日志刷屏）。 */
     const patchMissReported = new Set<string>();
     /** 已报告过"loopback 补丁命中"的路径（与 miss 对称：只看得到 miss 会让人误判"补丁从未生效"）。 */
@@ -900,6 +932,71 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
         if (gateFailures.count >= 10) gateFailures.lockedUntil = Date.now() + 60_000;
         sendChallenge(streamId, state.path, "wrong", state.acceptLanguage);
       }
+    }
+
+    /** Send a synthetic JSON response. */
+    function sendJson(streamId: number, status: number, payload: unknown): void {
+      sendSyntheticHttp(send, streamId, status, { "content-type": ["application/json"] }, Buffer.from(JSON.stringify(payload)));
+    }
+
+    /**
+     * Feature 75: handle an App fast-path candidates request.
+     *
+     * Authorization: the data-plane edge has already validated membership via
+     * the host cookie (same as the page path); the gateway does not validate
+     * the host cookie independently (relay strips it), and only enforces the
+     * host access-code gate. A gate-on host never mints a ticket.
+     */
+    function handleDirectCandidatesSubmit(streamId: number, state: { body: Buffer[]; size: number }): void {
+      if (gate.accessCode !== null) {
+        sendJson(streamId, 403, { error: { code: "GATE_REQUIRED", message: "host access code required" } });
+        return;
+      }
+      if (dio?.directCandidates === undefined) {
+        sendJson(streamId, 501, { error: { code: "UNSUPPORTED", message: "direct candidates not configured" } });
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(Buffer.concat(state.body).toString("utf8"));
+      } catch {
+        sendJson(streamId, 400, { error: { code: "BAD_REQUEST", message: "invalid JSON" } });
+        return;
+      }
+      let ctx: ReturnType<typeof openDirectCandidatesRequest>;
+      try {
+        ctx = openDirectCandidatesRequest(hostE2eeKeypair, hostId, raw);
+      } catch (err) {
+        if (err instanceof DirectCandidatesError) {
+          sendJson(streamId, err.code === "UNSUPPORTED" ? 501 : 400, {
+            error: { code: err.code, message: err.message },
+          });
+        } else {
+          sendJson(streamId, 400, { error: { code: "BAD_REQUEST", message: "invalid request" } });
+        }
+        return;
+      }
+      const replayKey = `${ctx.ephPub}|${ctx.seed}`;
+      const now = Date.now();
+      const prev = directCandidatesSeen.get(replayKey);
+      if (prev !== undefined && now - prev < DIRECT_CANDIDATES_REPLAY_WINDOW_MS) {
+        sendJson(streamId, 409, { error: { code: "REPLAY", message: "duplicate request" } });
+        return;
+      }
+      if (directCandidatesSeen.size >= DIRECT_CANDIDATES_REPLAY_MAX) {
+        for (const [key, ts] of directCandidatesSeen) {
+          if (now - ts >= DIRECT_CANDIDATES_REPLAY_WINDOW_MS) directCandidatesSeen.delete(key);
+        }
+      }
+      directCandidatesSeen.set(replayKey, now);
+      const candidates = dio.directCandidates.candidates();
+      if (candidates.length === 0) {
+        sendJson(streamId, 503, { error: { code: "DIRECT_UNAVAILABLE", message: "no direct candidates" } });
+        return;
+      }
+      const ticket = dio.directCandidates.mintTicket();
+      const response = sealDirectCandidatesResponse(ctx, { candidates, ticket });
+      sendJson(streamId, 200, response);
     }
 
     /**
@@ -995,6 +1092,21 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
         if (typeof p.headers === "object" && p.headers !== null) headers = p.headers as Record<string, string | string[]>;
       } catch {
         send(encodeFrame(FRAME_TYPE.ERROR, frame.streamId, jsonPayload({ code: "BAD_OPEN", message: "malformed open" })));
+        return;
+      }
+
+      // ---- Feature 75: App fast-path candidates (plain dispatcher only; handled before the access-code gate) ----
+      // Must stay before the gate so a gate-on host returns a clear
+      // GATE_REQUIRED and never mints a ticket.
+      // The data-plane edge (Hub/relay node) already validated the host cookie;
+      // the gateway cannot see it.
+      if (
+        dio?.gate === true &&
+        kind === "http" &&
+        method === "POST" &&
+        path === "/__rdsh/direct-candidates/app"
+      ) {
+        directCandidatesHttp.set(frame.streamId, { body: [], size: 0 });
         return;
       }
 
@@ -1235,6 +1347,24 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
           return;
         }
         case FRAME_TYPE.DATA: {
+          const direct = directCandidatesHttp.get(frame.streamId);
+          if (direct !== undefined) {
+            direct.body.push(frame.payload);
+            direct.size += frame.payload.length;
+            if (direct.size > DIRECT_CANDIDATES_MAX_BODY) {
+              directCandidatesHttp.delete(frame.streamId);
+              // Return a real HTTP 413 (the generic CLOSE frame is not mapped
+              // to an HTTP status by the Hub/relay when no response OPEN came).
+              sendSyntheticHttp(
+                send,
+                frame.streamId,
+                413,
+                { "content-type": ["application/json"] },
+                Buffer.from(JSON.stringify({ error: { code: "TOO_LARGE", message: "request body too large" } })),
+              );
+            }
+            return;
+          }
           const gated = gatedHttp.get(frame.streamId);
           if (gated !== undefined) {
             gated.body.push(frame.payload);
@@ -1257,6 +1387,14 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
         }
         case FRAME_TYPE.CLOSE:
         case FRAME_TYPE.ERROR: {
+          const direct = directCandidatesHttp.get(frame.streamId);
+          if (direct !== undefined) {
+            directCandidatesHttp.delete(frame.streamId);
+            if (frame.type === FRAME_TYPE.CLOSE && !isAbortClose(frame)) {
+              handleDirectCandidatesSubmit(frame.streamId, direct);
+            }
+            return;
+          }
           const gated = gatedHttp.get(frame.streamId);
           if (gated !== undefined) {
             gatedHttp.delete(frame.streamId);
@@ -1289,6 +1427,7 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
       }
       wsStreams.clear();
       gatedHttp.clear();
+      directCandidatesHttp.clear();
     }
 
     return { handleFrame, cleanup };
@@ -1304,14 +1443,6 @@ export function startJoin(opts: StartJoinOptions): JoinHandle {
       return RDSH_WEBVIEW_API + pageAuthorizeScript(gate.accessCode);
     },
   });
-
-  // host 端 E2EE 静态密钥对（持久化 ~/.rdsh/e2ee-key.json；join 注册时上送指纹）
-  let hostE2eeKeypair: KeyPair;
-  try {
-    hostE2eeKeypair = loadOrCreateE2eeKeyPair(opts.e2eeKeyDir);
-  } catch (err) {
-    releaseLockAndRethrow(err);
-  }
 
   /** E2EE raw 流状态（Noise 响应方 + 内层分发）。 */
   interface RawStreamState {

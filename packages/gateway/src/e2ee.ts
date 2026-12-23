@@ -111,7 +111,12 @@ export class Aead {
   }
 
   encrypt(plaintext: Buffer, aad: Buffer): Buffer {
-    const nonce = this.nextNonce();
+    return this.encryptWithNonce(plaintext, aad, this.nextNonce());
+  }
+
+  /** Encrypt with an explicit 12-byte nonce; callers must ensure per-key uniqueness. */
+  encryptWithNonce(plaintext: Buffer, aad: Buffer, nonce: Buffer): Buffer {
+    if (nonce.length !== NONCE_LEN) throw new Error("e2ee: nonce must be 12 bytes");
     const cipher = createCipheriv("aes-256-gcm", this.key, nonce);
     cipher.setAAD(aad);
     const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);

@@ -64,7 +64,13 @@ export function readJoinMeta(hubUrl: string, dir = RDSH_DIR): JoinMeta | null {
     const p = tokenFilePath(hubUrl, dir) + ".json";
     if (!existsSync(p)) return null;
     const m = JSON.parse(readFileSync(p, "utf8")) as Partial<JoinMeta>;
-    return typeof m.hostId === "string" && typeof m.hostCookiePubKey === "string" ? (m as JoinMeta) : null;
+    if (typeof m.hostId !== "string") return null;
+    // hostId is enough for feature 75's App fast-path AAD; a meta written
+    // before hostCookiePubKey existed must not hide the hostId.
+    return {
+      hostId: m.hostId,
+      hostCookiePubKey: typeof m.hostCookiePubKey === "string" ? m.hostCookiePubKey : "",
+    };
   } catch {
     return null;
   }
