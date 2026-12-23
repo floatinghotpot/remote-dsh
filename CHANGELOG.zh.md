@@ -7,12 +7,30 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [rdsh-gateway 0.19.0] - 2026-12-23
+
+### 新增
+
+- **直连候选封装端点**（gateway）：新增 `POST /h/<hostId>/__rdsh/direct-candidates/app`，为 App 的早直连路径返回主机内网直连候选与一次性票。路由仅支持明文，位于访问码门禁之前，仍执行主机访问码校验（gate-off 返回 `GATE_REQUIRED` 且不发票），且只在数据面边缘已验证 host cookie 后提供服务；不涉及 hub/relay/tunnel 协议改动。契约见 `packages/gateway/DIRECT_CANDIDATES.md`。
+- **直连候选加密**（gateway）：临时 X25519 + 主机静态 E2EE 公钥，HKDF-SHA256（seed 作为盐），AES-256-GCM（`[12B nonce][ct][16B tag]`），无填充 base64url，AAD/密钥信息绑定 hostId；含跨语言一致性向量。
+- **重放与体积保护**（gateway）：60s 内重复 `(ephPub, seed)` 返回 `409 REPLAY`；请求体超过 8 KiB 返回 `413 TOO_LARGE`。
+
+### 变更
+
+- **Join meta 兼容**（gateway）：`readJoinMeta` 接受带 `hostId` 但没有 `hostCookiePubKey` 的元数据（旧扫码绑定主机）；响应加密复用 `e2ee.ts` 的 `encryptWithNonce`。
+
 ## [rdsh-hub 0.22.0 · rdsh-hub-cli 0.22.0 · rdsh-portal 0.5.0] - 2026-12-16
 
 ### 新增
 
 - **中继节点按放置区域分配**（hub、portal）：中继节点带放置区域（`cn` / `apac` / `eu` / `us`，未设置默认 `cn`），由运维在后台设置，启用节点时必选。主机区域按网关出口 IP 推断（MaxMind GeoLite2 country mmdb，经 `maxmind` 读取；`relayAllocation.geoip.dbFile` 配置，含 `defaultRegion` / `fallbackRegions`）。隧道握手时按主机区域分配同区节点（sticky 需区域匹配），`cn` 主机永不跨区，境外主机可按 `fallbackRegions`（默认 `["cn"]`）或内置 relay 兜底。后台新增 `POST /api/admin/nodes/{id}/region`、`POST /api/admin/hosts/{id}/region`、`POST /api/admin/hosts/{id}/reassign`（及批量 `POST /api/admin/hosts/reassign`）、`POST /api/admin/geoip/reload`；管理端新增区域列与筛选；`/api/admin/health` 增加 `relayAllocation` 指标。新增迁移 `0042_host_region.sql`；N5 改为逐主机按区域下发 `migrateTo`；hub 实例不再按节点区域过滤。
 - **第三方数据声明**（仓库）：`NOTICE` 补充 MaxMind GeoLite2 署名（CC BY-SA 4.0）。
+
+## [rdsh-gateway 0.18.3] - 2026-12-12
+
+### 变更
+
+- **模型输入模态**（gateway）：把 Hub 下发的 `input` 模态映射到 DSH provider 配置（`model.input`），使托管 `rdsh-llm-router` 模型在 gateway 重启后支持图片输入。
 
 ## [rdsh-hub 0.21.1 · rdsh-hub-cli 0.21.1] - 2026-12-01
 
