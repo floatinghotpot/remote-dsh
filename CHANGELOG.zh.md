@@ -7,6 +7,16 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [remote-dsh 0.22.3] - 2026-12-24
+
+### 变更
+
+- **重新发布以带上 gateway 0.18.3 / 0.19.0**（cli）：CLI 源码无改动；重新发布 `remote-dsh`，使其钉住的 `rdsh-gateway` 依赖从 `0.18.2` 升到 `0.19.0`。通过 CLI 安装的主机现在能获得网关的模型输入模态修复与封装直连候选端点。
+
+### 说明
+
+- **`rdsh-hub` / `rdsh-hub-cli`**：不受影响——它们走 git 部署，本批不发 npm。
+
 ## [rdsh-gateway 0.19.0] - 2026-12-23
 
 ### 新增

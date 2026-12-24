@@ -7,6 +7,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [remote-dsh 0.22.3] - 2026-12-24
+
+### Changed
+
+- **Republish to pick up gateway 0.18.3 / 0.19.0** (cli): no CLI source changes; `remote-dsh` is republished so its pinned `rdsh-gateway` dependency moves from `0.18.2` to `0.19.0`. CLI-installed hosts now get the gateway's model input modalities fix and the sealed direct-candidates endpoint.
+
+### Notes
+
+- **`rdsh-hub` / `rdsh-hub-cli`**: unaffected — deployed from git, so no npm release in this batch.
+
 ## [rdsh-gateway 0.19.0] - 2026-12-23
 
 ### Added
